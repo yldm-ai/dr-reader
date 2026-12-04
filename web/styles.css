@@ -1121,33 +1121,49 @@ body[data-toc-resizing="true"] .toc-panel {
   inset: 0 auto 0 0;
   width: 8px;
 }
+/* A compact segmented control, sized to its labels and centred in the panel rather than
+   stretched across it. */
 .toc-header {
   position: sticky;
   top: 0;
   z-index: 2;
   display: flex;
-  align-items: center;
-  gap: 2px;
-  background: var(--surface);
-  border-bottom: 1px solid var(--border);
-  margin-bottom: 8px;
-}
-.toc-header .toc-tabs { position: relative; flex: 1; min-width: 0; border: 0; margin: 0; }
-/* Tab labels never wrap into a vertical column; TOC_MIN_WIDTH in reader.ts leaves room for all five. */
-.toc-header .toc-tabs button { padding: 12px 2px; min-width: 0; white-space: nowrap; }
-/* The pin is no taller than the tab labels beside it. */
-.toc-pin {
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-right: 4px;
   justify-content: center;
-  padding: 0;
-  border-radius: 4px;
+  container-type: inline-size;
+  /* Reach the panel's inner edges past .toc-scroll's asymmetric padding, so centring is true. */
+  margin: 0 -14px 6px -8px;
+  padding: 10px 6px 8px;
+  background: var(--surface);
 }
-.toc-pin .ui-icon { width: 14px; height: 14px; }
-.toc-pin[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
-.toc-pin[aria-pressed="false"] .ui-icon { transform: rotate(35deg); }
+.toc-header .toc-tabs {
+  position: relative;
+  display: inline-flex;
+  margin: 0;
+  padding: 2px;
+  border: 0;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
+}
+/* Tab labels never wrap; TOC_MIN_WIDTH in reader.ts leaves room for all five at the tight padding. */
+.toc-header .toc-tabs button {
+  z-index: 1;
+  flex: none;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  font-size: var(--text-secondary);
+  line-height: 1;
+  white-space: nowrap;
+}
+/* Five 13px labels: 234px at 10px padding, 214px at 8px, 194px at 6px (TOC_MIN_WIDTH leaves 206).
+   The roomier padding waits until it leaves visible margin around the control. */
+@container (max-width: 259px) {
+  .toc-header .toc-tabs button { padding: 0 8px; }
+}
+@container (max-width: 213px) {
+  .toc-header .toc-tabs button { padding: 0 6px; }
+}
 .toc-tabs {
   display: flex;
   position: sticky;
@@ -1171,17 +1187,17 @@ body[data-toc-resizing="true"] .toc-panel {
 .toc-tabs button.active {
   color: var(--text);
 }
-/* One bar for the strip (reader.ts placeTabIndicator) slides to the active tab. */
+/* One thumb for the control (reader.ts placeTabIndicator) slides behind the active tab. */
 .toc-tab-indicator {
   position: absolute;
+  top: 2px;
+  bottom: 2px;
   left: 0;
-  bottom: 0;
-  width: 18px;
-  height: 3px;
-  border-radius: 2px;
-  background: var(--accent);
+  width: 0;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
   pointer-events: none;
-  transition: transform 240ms var(--ease-ui);
+  transition: transform 220ms var(--ease-ui), width 220ms var(--ease-ui);
 }
 body[data-animations="false"] .toc-tab-indicator { transition: none; }
 .toc-entry,
@@ -3179,7 +3195,7 @@ body[data-animations="false"] :is(button, a, .select-popup, .select-option) {
 /* Quiet chrome keeps the book and user content as the visual focus. */
 .library-header > .eyebrow, .settings-header .eyebrow { display: none; }
 .reader-toolbar #back-library { justify-content: flex-start; flex-shrink: 0; padding-left: 8px; }
-.toc-tabs button:not(.active):hover { background: var(--hover); color: var(--text); }
+.toc-tabs button:not(.active):hover { color: var(--text); }
 .search-field:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 8%, transparent); }
 @media (max-width: 560px) {
   .reader-toolbar { gap: 6px; padding-right: 4px; }

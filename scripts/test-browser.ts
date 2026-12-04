@@ -108,7 +108,7 @@ try {
         await app.locator('.ask-copy').waitFor();
         const panel = app.locator('#toc-panel');
         const handle = app.locator('#toc-resize');
-        const pin = app.locator('#pin-toc');
+        const pin = app.locator('#toggle-toc');
         if (await pin.getAttribute('aria-pressed') !== 'true') {
           await pin.click();
           await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === true);
@@ -677,10 +677,12 @@ try {
         await app.locator('.toc-entry').first().hover();
         if (await app.locator('#book-frame').evaluate((el: HTMLIFrameElement) => el.clientWidth) !== expandedWidth)
           throw Error('auto-hide sidebar must overlay without reflowing the book');
-        await app.locator('#pin-toc').click();
+        if (await app.locator('#toggle-toc').evaluate(el => el.getAttribute('data-tooltip') ?? el.getAttribute('title')) !== '左侧边栏')
+          throw Error('the sidebar toolbar button must be labelled 左侧边栏');
+        await app.locator('#toggle-toc').click();
         await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === true);
         await app.locator('#book-frame').hover();
-        if (!await tocPanel.isVisible() || await app.locator('#pin-toc').getAttribute('aria-pressed') !== 'true')
+        if (!await tocPanel.isVisible() || await app.locator('#toggle-toc').getAttribute('aria-pressed') !== 'true')
           throw Error('pinned sidebar must remain visible outside hover');
         await app.locator('.toc-entry').nth(1).click();
         await app.waitForFunction(() => document.querySelectorAll('.toc-entry')[1].classList.contains('active'));
@@ -697,16 +699,25 @@ try {
         await app.locator('.toc-entry').first().click();
         await app.locator('#reader-loading').waitFor({ state: 'hidden' });
         await capture('reader-pinned-sidebar.png');
-        // Sidebar tabs: one accent bar slides under the active tab.
+        // Sidebar header: a content-width segmented control centred in the panel, with no pin.
+        const header = await app.evaluate(() => {
+          const panel = document.getElementById('toc-panel').getBoundingClientRect();
+          const tabs = document.querySelector('.toc-tabs').getBoundingClientRect();
+          return { panelCenter: panel.left + panel.width / 2, tabsCenter: tabs.left + tabs.width / 2,
+            tabsWidth: tabs.width, panelWidth: panel.width, pin: Boolean(document.getElementById('pin-toc')) };
+        });
+        if (Math.abs(header.panelCenter - header.tabsCenter) > 1 || header.tabsWidth >= header.panelWidth - 8 || header.pin)
+          throw Error(`the sidebar header must centre a content-width tab control: ${JSON.stringify(header)}`);
+        // Sidebar tabs: one thumb slides behind the active tab and fills it.
         const tabBar = () => app.evaluate(() => {
           const bar = document.querySelector('.toc-tab-indicator').getBoundingClientRect();
           const tab = document.querySelector('.toc-tabs [data-tab].active').getBoundingClientRect();
-          return { center: bar.left + bar.width / 2, target: tab.left + tab.width / 2, bottom: bar.bottom - tab.bottom };
+          return { center: bar.left + bar.width / 2, target: tab.left + tab.width / 2, bottom: bar.bottom - tab.bottom, width: bar.width - tab.width };
         });
         const animationsSetting = await app.evaluate(() => { const value = document.body.dataset.animations; document.body.dataset.animations = 'true'; return value; });
         const restingBar = await tabBar();
-        if (Math.abs(restingBar.center - restingBar.target) > 0.5 || Math.abs(restingBar.bottom) > 0.5)
-          throw Error(`the tab bar must sit centred under the active tab: ${JSON.stringify(restingBar)}`);
+        if (Math.abs(restingBar.center - restingBar.target) > 0.5 || Math.abs(restingBar.bottom) > 0.5 || Math.abs(restingBar.width) > 0.5)
+          throw Error(`the tab thumb must sit behind the active tab: ${JSON.stringify(restingBar)}`);
         await app.locator('[data-tab="notes"]').click();
         await page.waitForTimeout(80);
         const slidingBar = await tabBar();
@@ -751,13 +762,19 @@ try {
         await checkTrack('toc', '#toc-content');
         if (await app.locator('#ask-content .ask-thread').count()) await checkTrack('ask', '#ask-content .ask-thread');
         await app.locator('[data-tab="toc"]').click();
-        await app.locator('#pin-toc').click();
-        await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === false);
-        await app.locator('#book-frame').hover();
-        await tocPanel.waitFor({ state: 'hidden' });
+        // The toolbar's 左侧边栏 button is the pin: hiding unpins, showing pins.
         await app.locator('#toggle-toc').click();
-        await tocPanel.waitFor({ state: 'visible' });
+        await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === false);
+        await tocPanel.waitFor({ state: 'hidden' });
+        if (await app.locator('#toggle-toc').getAttribute('aria-pressed') !== 'false')
+          throw Error('hiding the sidebar from the toolbar must unpin it');
+        await app.locator('#toggle-toc').click();
+        await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === true);
         await app.locator('#book-frame').hover();
+        await page.waitForTimeout(700);
+        if (!await tocPanel.isVisible()) throw Error('showing the sidebar from the toolbar must pin it');
+        await app.locator('#toggle-toc').click();
+        await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === false);
         await tocPanel.waitFor({ state: 'hidden' });
         await app.locator('#book-frame').press('Control+f');
         await app.locator('#book-search-input').waitFor({ state: 'visible' });

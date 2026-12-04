@@ -200,15 +200,14 @@ export class Reader {
     $("reader-fullscreen").onclick = () => call("fullscreen").catch(error => toast(errorMessage(error), "error"));
     $<HTMLButtonElement>("prev-page").onclick = () => this.turn(-1);
     $<HTMLButtonElement>("next-page").onclick = () => this.turn(1);
+    // The toolbar button is the sidebar's pin: hiding it unpins (the edge reveal still works),
+    // showing it pins it beside the book. A disabled sidebar is switched back on, pinned.
     $("toggle-toc").onclick = () => {
-      if (this.settings?.showToc !== false && !this.settings?.tocPinned) {
-        this.setTocExpanded($("toc-panel").dataset.expanded !== "true");
-        return;
-      }
-      const showToc = $("toc-panel").hidden === true;
-      if (this.onReadingSetting) this.onReadingSetting({ showToc });
-      else $("toc-panel").hidden = !showToc;
-      this.reflow();
+      const pinned = this.settings?.showToc !== false && Boolean(this.settings?.tocPinned);
+      const patch = pinned ? { tocPinned: false } : { showToc: true, tocPinned: true };
+      this.setTocExpanded(!pinned);
+      if (this.onReadingSetting) this.onReadingSetting(patch);
+      else { this.settings = { ...this.settings, ...patch } as ReadingSettings; this.syncChrome(); this.reflow(); }
     };
     $("corner-library").onclick = () => $("back-library").click();
     $("corner-settings").onclick = () => $("reader-settings").click();
@@ -447,13 +446,6 @@ export class Reader {
     panel.addEventListener("pointerleave", () => this.scheduleTocHide());
     panel.addEventListener("focusin", () => this.setTocExpanded(true));
     panel.addEventListener("focusout", () => this.scheduleTocHide());
-    $("pin-toc").onclick = () => {
-      const tocPinned = !this.settings?.tocPinned;
-      this.setTocExpanded(true);
-      if (this.onReadingSetting) this.onReadingSetting({ tocPinned });
-      else { this.settings = { ...this.settings, tocPinned }; this.syncChrome(); }
-      if (!tocPinned && !panel.matches(":hover")) this.scheduleTocHide();
-    };
     document.addEventListener("pointermove", event => this.trackTocPointer(event.clientX, event.clientY));
   }
 
@@ -607,17 +599,19 @@ export class Reader {
     this.askScrollbar?.schedule();
   }
 
-  /** The sidebar tabs' accent bar sits under the active tab and slides when it changes. */
+  /** The segmented control's thumb sits behind the active tab and slides when it changes. */
   placeTabIndicator(animate: boolean): void {
     const tabs = document.querySelector<HTMLElement>(".toc-tabs");
     const active = tabs?.querySelector<HTMLElement>("[data-tab].active");
     const bar = tabs?.querySelector<HTMLElement>(".toc-tab-indicator");
     if (!tabs || !active || !bar || !active.offsetWidth) return;
-    const transform = `translateX(${active.offsetLeft + active.offsetWidth / 2 - bar.offsetWidth / 2}px)`;
-    if (bar.style.transform === transform) return;
+    const transform = `translateX(${active.offsetLeft}px)`;
+    const width = `${active.offsetWidth}px`;
+    if (bar.style.transform === transform && bar.style.width === width) return;
     // A first placement or a resize puts it in place; only a tab change slides.
     if (!animate || !bar.style.transform) bar.style.transition = "none";
     bar.style.transform = transform;
+    bar.style.width = width;
     if (bar.style.transition) { void bar.offsetWidth; bar.style.removeProperty("transition"); }
   }
 
@@ -1188,11 +1182,7 @@ export class Reader {
     if (!this.tocResize) this.applyTocWidth(r.tocWidth ?? TOC_DEFAULT_WIDTH);
     panel.inert = !r.tocPinned && panel.dataset.expanded !== "true";
     $("toc-reveal-zone").hidden = r.showToc === false || Boolean(r.tocPinned);
-    const pin = $("pin-toc");
-    pin.setAttribute("aria-pressed", String(Boolean(r.tocPinned)));
-    const pinLabel = r.tocPinned ? "取消固定侧边栏" : "固定侧边栏";
-    pin.dataset.tooltip = pinLabel;
-    pin.setAttribute("aria-label", pinLabel);
+    $("toggle-toc").setAttribute("aria-pressed", String(r.showToc !== false && Boolean(r.tocPinned)));
     this.quickMenus?.sync(r);
     $<HTMLOutputElement>("quick-font-size").value = String(r.fontSize);
     $<HTMLButtonElement>("font-smaller").disabled = r.fontSize <= 10;

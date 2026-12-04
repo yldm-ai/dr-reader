@@ -11,6 +11,9 @@ if (tocAnchors) {
     { title: '上卷', href: 'chapter.html', depth: 1 },
     ...Array.from({ length: 4 }, (_, i) => ({ title: `第 ${i + 1} 章`, href: `chapter.html#section${i + 1}`, depth: 2 })),
   ];
+  // One file, four TOC sections: the note list must name the section, not the file's first heading.
+  if (new URL(import.meta.url).searchParams.has('note')) fixture.annotations = [{ id: 'section-note', chapter: 0, href: 'chapter.html', start: 0, end: 0,
+    quote: '第三章独有的标注句子', note: '', style: 'highlight', color: '#fff3bf' }];
 }
 if (new URL(import.meta.url).searchParams.has('touchpad')) {
   fixture.settings.application.animations = true;
@@ -42,7 +45,7 @@ window.fetch = (url: RequestInfo | URL, ...args: [init?: RequestInit]) => {
     window.chapterRequests++;
     if (tocAnchors) return Promise.resolve(new Response(
       `<html><head></head><body><h1>上卷</h1>${Array.from({ length: 4 }, (_, i) =>
-        `<section style="break-before:column"><h2 id="section${i + 1}">第 ${i + 1} 章</h2>${'<p>这是原创的层级目录定位测试文字。</p>'.repeat(18)}</section>`).join('')}</body></html>`,
+        `<section style="break-before:column"><h2 id="section${i + 1}">第 ${i + 1} 章</h2>${'<p>这是原创的层级目录定位测试文字。</p>'.repeat(18)}${i === 2 ? '<p>第三章独有的标注句子。</p>' : ''}</section>`).join('')}</body></html>`,
       { headers: { 'Content-Type': 'text/html' } }));
 
     return Promise.resolve(window.chapterGate).then(() => new Response(

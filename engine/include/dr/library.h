@@ -52,5 +52,6 @@ class Library
     std::unique_ptr<AnnotationStore> annotations_;
     fs::path book_path(const std::string &id) const;
     void store(const std::string &id, const Json &book) const;
+    void retitle_bookmarks(const std::string &id, const Json &book) const;
 };
 } // namespace dr

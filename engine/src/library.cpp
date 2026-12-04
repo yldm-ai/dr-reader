@@ -1,4 +1,5 @@
 #include "dr/library.h"
+#include "dr/sections.h"
 #include "dr/settings.h"
 #include "dr/splitter.h"
 #include "dr/wordcount.h"
@@ -9,6 +10,7 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_map>
 namespace dr
 {
 namespace
@@ -84,8 +86,40 @@ Json Library::get(const std::string &id) const
         book["tocTitleVersion"] = toc_title_version;
         store(id, book);
     }
+    if (book.value("bookmarkSectionVersion", 0) < bookmark_section_version)
+    {
+        retitle_bookmarks(id, book);
+        book["bookmarkSectionVersion"] = bookmark_section_version;
+        store(id, book);
+    }
     book["bookmarks"]=annotations_->bookmarks(id);
     return book;
+}
+// Bookmarks used to be named after their chapter file's first heading, which is wrong when one
+// file holds several TOC sections. Only names still equal to that automatic title are replaced,
+// by the section at the bookmark's position; the position itself is never changed.
+void Library::retitle_bookmarks(const std::string &id, const Json &book) const
+{
+    const auto &chapters = book.at("chapters");
+    Json changes = Json::array();
+    std::unordered_map<int, SectionLocator> locators;
+    for (const auto &mark : annotations_->bookmarks(id))
+    {
+        const int chapter = mark.at("chapter");
+        if (chapter < 0 || static_cast<size_t>(chapter) >= chapters.size()) continue;
+        const auto automatic = chapters[chapter].value("title", std::string());
+        const auto title = mark.value("title", std::string());
+        if (!title.empty() && title != automatic) continue;
+        auto found = locators.find(chapter);
+        if (found == locators.end())
+            found = locators.emplace(chapter, SectionLocator::load(book_path(id) / "content",
+                chapters[chapter].value("href", std::string()), book.value("toc", Json::array()))).first;
+        if (!found->second.has_sections()) continue;
+        const auto section = found->second.title_at(found->second.offset_at_ratio(mark.at("ratio").get<double>()));
+        if (!section.empty() && section != title)
+            changes.push_back({{"chapter", chapter}, {"ratio", mark.at("ratio")}, {"title", section}});
+    }
+    annotations_->rename_bookmarks(id, changes);
 }
 void Library::store(const std::string &id, const Json &book) const
 {
@@ -492,18 +526,34 @@ std::string Library::export_notes_markdown(const std::string &id) const
     out << "# " << escaped(book.value("title", std::string("阅读笔记"))) << "\n\n";
     const auto author = book.value("author", std::string());
     if (!author.empty()) out << "作者：" << escaped(author) << "\n\n";
-    int previous = -1;
+    // Notes are grouped by the TOC section holding their quote, not by the chapter file: one file
+    // can contain several stories, each with its own TOC entry.
+    const auto &chapters = book.at("chapters");
+    std::unordered_map<int, SectionLocator> locators;
+    std::string previous;
+    int previous_chapter = -1;
     for (const auto &note : notes)
     {
         const int chapter = note.at("chapter");
-        if (chapter != previous)
+        const bool known = chapter >= 0 && static_cast<size_t>(chapter) < chapters.size();
+        std::string title = known ? chapters[chapter].value("title", std::string()) : "";
+        if (known)
         {
-            const auto &chapters = book.at("chapters");
-            std::string title = chapter >= 0 && static_cast<size_t>(chapter) < chapters.size()
-                ? chapters[chapter].value("title", std::string()) : "";
-            if (title.empty()) title = "第 " + std::to_string(chapter + 1) + " 节";
+            auto found = locators.find(chapter);
+            if (found == locators.end())
+                found = locators.emplace(chapter, SectionLocator::load(book_path(id) / "content",
+                    chapters[chapter].value("href", std::string()), book.value("toc", Json::array()))).first;
+            const auto &locator = found->second;
+            if (locator.has_sections())
+                if (auto offset = locator.locate(note))
+                    if (auto section = locator.title_at(*offset); !section.empty()) title = section;
+        }
+        if (title.empty()) title = "第 " + std::to_string(chapter + 1) + " 节";
+        if (chapter != previous_chapter || title != previous)
+        {
             out << "## " << escaped(title) << "\n\n";
-            previous = chapter;
+            previous = title;
+            previous_chapter = chapter;
         }
         std::istringstream quote(escaped(note.value("quote", std::string())));
         std::string line;

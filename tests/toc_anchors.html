@@ -68,6 +68,28 @@ try {
   const panelBox = doc.getElementById('toc-panel').getBoundingClientRect();
   check(strip.left >= panelBox.left && strip.right <= panelBox.right, 'tabs fit inside the panel at the narrowest width');
   check(!frame.contentWindow.runtimeErrors.length, frame.contentWindow.runtimeErrors.join('\n'));
+  // A note inside the third of several sections sharing one file is labelled with that section,
+  // not with the file's first heading.
+  const notesFrame = document.createElement('iframe');
+  notesFrame.style.cssText = 'width:1200px;height:800px;border:0';
+  notesFrame.srcdoc = html.replace('<head>', `<head><base href="${location.origin}/dist/"><script type="module" src="/tests/native-mock.ts?toc&note"><\/script>`);
+  document.body.append(notesFrame);
+  await until(() => notesFrame.contentDocument?.querySelector('.book-card'));
+  const notesDoc = notesFrame.contentDocument;
+  notesDoc.querySelector('.book-card').click();
+  await until(() => !notesDoc.getElementById('reader-view').hidden && notesDoc.getElementById('reader-loading').hidden);
+  notesDoc.querySelector('[data-tab="notes"]').click();
+  await until(() => notesDoc.querySelector('#notes-content .note-entry em')?.textContent === '第 3 章');
+  // A bookmark made there is named after the section too.
+  notesDoc.querySelector('[data-href="chapter.html#section3"]').click();
+  await until(() => notesDoc.querySelector('.toc-entry.active')?.dataset.href === 'chapter.html#section3' &&
+    notesDoc.getElementById('reader-loading').hidden);
+  notesDoc.getElementById('add-bookmark').click();
+  const bookmarkRequest = () => notesFrame.contentWindow.nativeProbe.requests.findLast(request => request.method === 'bookmark');
+  await until(() => bookmarkRequest());
+  check(bookmarkRequest().params.mark.title === '第 3 章', `bookmark title follows the section: ${bookmarkRequest().params.mark.title}`);
+  check(!notesFrame.contentWindow.runtimeErrors.length, notesFrame.contentWindow.runtimeErrors.join('\n'));
+  notesFrame.remove();
   document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS unique TOC anchors';
 } catch (error) {
   document.documentElement.dataset.result = 'fail'; output.textContent = error.stack;

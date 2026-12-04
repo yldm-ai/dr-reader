@@ -20,6 +20,8 @@ public:
  void migrate_bookmarks(const std::string& book,const Json& legacy) const;
  Json bookmarks(const std::string& book) const;
  Json toggle_bookmark(const std::string& book,const Json& mark);
+ // Renames bookmarks in one transaction; each change is {chapter,ratio,title}, matched exactly.
+ void rename_bookmarks(const std::string& book,const Json& changes);
  // AI 问书 conversations. A session is {id,bookId,title,createdAt,updatedAt,messages:[{role,text,
  // quote,agent,label,model,effort,stopped,createdAt}]}; the page saves the whole session after each
  // answer, and messages are replaced together in one transaction.

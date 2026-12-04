@@ -97,6 +97,11 @@ export function installNativeMock(data: Fixture = bootstrapFixture()) {
       result = { deleted, errors: [] };
     }
     if (method === 'open') result = structuredClone(data.books[0]);
+    if (method === 'bookmark') {
+      const book = data.books[0];
+      book.bookmarks = [...book.bookmarks, structuredClone(params.mark as Book['bookmarks'][number])];
+      result = structuredClone(book);
+    }
     if (method === 'position') {
       data.books[0].position = params.position;
       data.books[0].lastRead = 1;

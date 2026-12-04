@@ -23,7 +23,8 @@ export function locateQuote(text: string, anchor: Partial<TextAnchor>): Span | n
 export function textIndex(doc: Document): TextIndex {
   const nodes: TextIndex['nodes'] = [];
   let text = '';
-  const walker = doc.createTreeWalker(doc.body, doc.defaultView!.NodeFilter.SHOW_TEXT, {
+  // Parsed (DOMParser) documents have no window; their NodeFilter is the global one.
+  const walker = doc.createTreeWalker(doc.body, (doc.defaultView ?? globalThis).NodeFilter.SHOW_TEXT, {
     acceptNode(node) { return node.parentElement?.closest('script,style,noscript,svg,math,[data-dr-ignore]') ? 2 : 1; },
   });
   let node: Text | null;
@@ -32,6 +33,19 @@ export function textIndex(doc: Document): TextIndex {
     text += node.data;
   }
   return { nodes, text };
+}
+
+/** Text offset (in textIndex coordinates) where each id/name anchor begins; missing anchors are omitted. */
+export function anchorTextOffsets(doc: Document, index: TextIndex, anchors: Iterable<string>): Map<string, number> {
+  const result = new Map<string, number>();
+  for (const anchor of anchors) {
+    const element = doc.getElementById(anchor) ?? doc.getElementsByName(anchor)[0];
+    if (!element) continue;
+    // The first text node inside or after the anchor element is where its section starts.
+    const next = index.nodes.find(item => element.compareDocumentPosition(item.node) & 4 /* FOLLOWING */);
+    result.set(anchor, next ? next.start : index.text.length);
+  }
+  return result;
 }
 
 export function rangeFromOffsets(doc: Document, index: TextIndex, start: number, end: number): Range | null {

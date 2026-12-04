@@ -1,6 +1,7 @@
 #include "dr/library.h"
 #include "dr/agent.h"
 #include "dr/annotations.h"
+#include "dr/sections.h"
 #include "dr/settings.h"
 #include "dr/splitter.h"
 #include "dr/wordcount.h"
@@ -981,6 +982,58 @@ int main()
                     "batch deletion clears reading data and keeps the original EPUB");
             rejects([&] { reopened.remove_books(dr::Json::object()); }, "batch deletion requires a list");
         }
+        }
+        {
+            // A collection file holding three stories, each its own TOC entry (as 王小波全集 puts
+            // 这辈子 … 地久天长 in one XHTML). Notes and bookmarks belong to the story, not the file.
+            const auto collection = root / "collection.epub";
+            const std::string padding(400, 'x');
+            zip(collection,
+                {{"META-INF/container.xml", R"(<container><rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>)"},
+                 {"OPS/package.opf",
+                  R"(<package xmlns:dc="urn:dc"><metadata><dc:title>合集</dc:title></metadata><manifest><item id="c" href="stories.xhtml" media-type="application/xhtml+xml"/><item id="nav" href="nav.xhtml" properties="nav" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>)"},
+                 {"OPS/stories.xhtml",
+                  "<html><head><title>合集</title></head><body><h2>第一篇</h2><p>开篇的句子。" + padding +
+                      "</p><h2 id=\"s2\">第二篇</h2><p>" + padding + "</p><h2 id=\"s3\"><span>第三篇</span></h2><p>" + padding +
+                      "第三篇里的句子。</p></body></html>"},
+                 {"OPS/nav.xhtml",
+                  R"(<html xmlns:epub="urn:epub"><body><nav epub:type="toc"><ol><li><a href="stories.xhtml">第一篇</a></li><li><a href="stories.xhtml#s2">第二篇</a></li><li><a href="stories.xhtml#s3">第三篇</a></li></ol></nav></body></html>)"}});
+            dr::Library library(root / "sections");
+            const auto book = library.import_book(collection);
+            const auto book_id = book["id"].get<std::string>();
+            require(book["chapters"].size() == 1 && book["chapters"][0]["title"] == "第一篇",
+                    "the collection stays one chapter file titled by its first heading");
+            const auto href = book["chapters"][0]["href"].get<std::string>();
+            const auto locator = dr::SectionLocator::load(root / "sections" / "books" / book_id / "content", href, book["toc"]);
+            require(locator.has_sections() && locator.title_at(0) == "第一篇" &&
+                        locator.title_at(locator.text().find("第三篇里")) == "第三篇" &&
+                        locator.title_at(locator.text().find("第二篇") + 1) == "第二篇",
+                    "positions map to the last TOC anchor at or before them");
+            // The second note's stored offset is stale, so its section comes from finding the quote.
+            for (const auto &[quote, start, length] : {std::tuple{std::string("开篇的句子"), 0, 5}, std::tuple{std::string("第三篇里的句子"), 7, 7}})
+                library.save_annotation(book_id, {{"chapter", 0}, {"href", href}, {"start", start}, {"end", start + length},
+                                                  {"quote", quote}, {"note", ""}, {"color", "yellow"}, {"style", "highlight"}});
+            const auto markdown = library.export_notes_markdown(book_id);
+            const auto first = markdown.find("## 第一篇"), opening = markdown.find("开篇的句子");
+            const auto third = markdown.find("## 第三篇"), closing = markdown.find("第三篇里的句子");
+            require(first != std::string::npos && third != std::string::npos && first < opening && opening < third &&
+                        third < closing,
+                    "the Markdown export groups notes under the story holding them");
+            // Bookmarks saved before this fix carry the file title; one load renames them in place.
+            library.toggle_bookmark(book_id, {{"chapter", 0}, {"ratio", 0.95}, {"title", "第一篇"}});
+            library.toggle_bookmark(book_id, {{"chapter", 0}, {"ratio", 0.9}, {"title", "我的书签"}});
+            library.toggle_bookmark(book_id, {{"chapter", 0}, {"ratio", 0.0}, {"title", "第一篇"}});
+            const auto file = root / "sections" / "books" / book_id / "book.json";
+            auto stored = dr::Json::parse(dr::read_file(file));
+            require(stored["bookmarkSectionVersion"] == dr::bookmark_section_version, "loaded books record the bookmark migration");
+            stored.erase("bookmarkSectionVersion");
+            dr::write_file(file, stored.dump(2));
+            const auto marks = dr::Library(root / "sections").get(book_id)["bookmarks"];
+            require(marks.size() == 3 && marks[0]["title"] == "第一篇" && marks[0]["ratio"] == 0.0 &&
+                        marks[1]["title"] == "我的书签" && marks[2]["title"] == "第三篇" && marks[2]["ratio"] == 0.95,
+                    "old automatic bookmark titles become their story; custom titles and positions stay");
+            require(dr::Json::parse(dr::read_file(file))["bookmarkSectionVersion"] == dr::bookmark_section_version,
+                    "the bookmark migration runs once");
         }
         auto bad = root / "bad.epub";
         zip(bad, {{"../outside.txt", "escape"}});

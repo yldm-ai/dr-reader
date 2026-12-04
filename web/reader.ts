@@ -1,6 +1,8 @@
 import { call, bookUrl, $, escape, toast, errorMessage } from "./bridge.ts";
 import {
   anchorFromRange,
+  anchorTextOffsets,
+  locateQuote,
   rangeForAnchor,
   textIndex,
 } from "./anchors.ts";
@@ -119,6 +121,9 @@ export class Reader {
   wheelPaging?: WheelPaging;
   wheelBacklog?: { revision: number; count: number };
   chapterCache = new ChapterCache();
+  notesGeneration = 0;
+  /** The TOC section holding the reading position (activeToc); one chapter file may hold several. */
+  sectionTitle = "";
   motion = new ReaderMotion();
   colorPicker: ColorPicker;
   chat: AgentChat;
@@ -698,6 +703,7 @@ export class Reader {
       }
     }
     const selected = tocSelectionIndex(this.book.toc, href, { anchor: target?.anchor, positions, offset });
+    this.sectionTitle = (selected >= 0 ? this.book.toc[selected].title : "") || this.book.chapters[this.chapter]?.title || "";
     if (previous?.dataset.tocIndex === String(selected)) {
       this.updateTocIndicator();
       return;
@@ -766,10 +772,17 @@ export class Reader {
         a.start - b.start ||
         (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
     );
+    const book = this.book;
+    const generation = ++this.notesGeneration;
+    const pending = new Map<number, { annotation: Annotation; label: HTMLElement }[]>();
     for (const annotation of ordered) {
       const card = document.createElement("button");
       card.className = "note-entry";
-      card.innerHTML = `<span class="note-color" style="--note-color:${paint(annotation.color, "#ffffff", false).ink}"></span><span class="note-copy"><strong>${escape(annotation.quote)}</strong>${annotation.note ? `<small>${escape(annotation.note)}</small>` : ""}<em>${escape(this.book.chapters[annotation.chapter]?.title || "")}</em></span>`;
+      card.innerHTML = `<span class="note-color" style="--note-color:${paint(annotation.color, "#ffffff", false).ink}"></span><span class="note-copy"><strong>${escape(annotation.quote)}</strong>${annotation.note ? `<small>${escape(annotation.note)}</small>` : ""}<em></em></span>`;
+      const label = card.querySelector<HTMLElement>("em")!;
+      label.textContent = this.noteSectionTitle(annotation.chapter);
+      if (this.sectionAnchors(annotation.chapter).length)
+        pending.set(annotation.chapter, [...(pending.get(annotation.chapter) ?? []), { annotation, label }]);
       card.onclick = () =>
         this.load(annotation.chapter, 0, "", "", annotation.id);
       root.append(card);
@@ -777,6 +790,56 @@ export class Reader {
     if (!ordered.length)
       root.innerHTML =
         '<p class="panel-hint">选中正文后，可以高亮或写下笔记。<br>所有标注保存在本地 SQLite 数据库。</p>';
+    // A file holding several TOC sections (e.g. 这辈子 … 地久天长 in one XHTML) labels each note
+    // with the section its quote falls in, chosen exactly as the sidebar highlights the reading position.
+    for (const [chapter, entries] of pending)
+      this.sectionOffsets(book, chapter).then(located => {
+        if (!located || generation !== this.notesGeneration || book !== this.book) return;
+        for (const { annotation, label } of entries) {
+          const start = locateQuote(located.text, annotation)?.start ?? annotation.start;
+          label.textContent = this.noteSectionTitle(chapter, located.positions, start);
+        }
+      }, () => { /* Keep the file-level label if the chapter cannot be read. */ });
+  }
+
+  /** TOC entries that point into a chapter file at an anchor, i.e. sections after its start. */
+  sectionAnchors(chapter: number): string[] {
+    const href = this.book?.chapters[chapter]?.href;
+    if (!href) return [];
+    return this.book!.toc.filter(item => item.href.split("#")[0] === href).map(item => tocAnchor(item.href)).filter(Boolean);
+  }
+
+  /** The TOC title owning a text offset in a chapter; the file's own heading is the fallback. */
+  noteSectionTitle(chapter: number, positions?: ReadonlyMap<number, number>, offset?: number): string {
+    const book = this.book!;
+    const item = book.chapters[chapter];
+    const index = tocSelectionIndex(book.toc, item?.href, { positions, offset });
+    return (index >= 0 ? book.toc[index].title : "") || item?.title || "";
+  }
+
+  /** Text offsets of the chapter's TOC anchors, in the same coordinates as annotation offsets. */
+  async sectionOffsets(book: Book, chapter: number): Promise<{ text: string; positions: Map<number, number> } | undefined> {
+    const href = book.chapters[chapter]?.href;
+    if (!href) return;
+    const url = bookUrl(book, href);
+    let html = this.chapterCache.get(url);
+    if (html === undefined) {
+      const response = await fetch(url);
+      if (!response.ok) return;
+      html = await response.text();
+      this.chapterCache.put(url, html);
+    }
+    const doc = new DOMParser().parseFromString(htmlFromXhtml(html), "text/html");
+    const index = textIndex(doc);
+    const offsets = anchorTextOffsets(doc, index, this.sectionAnchors(chapter));
+    const positions = new Map<number, number>();
+    for (const [i, item] of book.toc.entries()) {
+      if (item.href.split("#")[0] !== href) continue;
+      const anchor = tocAnchor(item.href);
+      if (!anchor) positions.set(i, -Infinity);
+      else if (offsets.has(anchor)) positions.set(i, offsets.get(anchor)!);
+    }
+    return { text: index.text, positions };
   }
 
   updateMark() {
@@ -798,7 +861,7 @@ export class Reader {
         mark: {
           chapter: this.chapter,
           ratio: this.ratio,
-          title: this.book.chapters[this.chapter].title,
+          title: this.sectionTitle || this.book.chapters[this.chapter].title,
         },
       });
       this.marks();
@@ -2194,7 +2257,7 @@ export class Reader {
     const chapter = this.book.chapters[this.chapter];
     const text = this.doc?.body && !this.atEnd() ? textIndex(this.doc).text : "";
     const { text: excerpt, partial } = excerptAround(text, this.ratio);
-    return { title: this.book.title, author: this.book.author, chapterTitle: chapter?.title, excerpt, partial };
+    return { title: this.book.title, author: this.book.author, chapterTitle: this.sectionTitle || chapter?.title, excerpt, partial };
   }
 
   /** 问 AI: opens the 问书 tab with the selected passage attached to the next question. */

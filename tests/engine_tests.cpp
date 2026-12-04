@@ -196,6 +196,86 @@ void agent_checks()
         for (auto &arg : dr::agent_arguments(kind, "anthropic/claude-sonnet-5", "high"))
             require(arg.find_first_of("&|<>^%!\"") == arg.npos, "agent arguments are cmd-safe");
     rejects([] { dr::agent_arguments(AgentKind::OpenCode, "x & calc"); }, "model names cannot inject commands");
+    // Book search and web access open only the read-only tools asked for.
+    {
+        auto has = [](const std::vector<std::string> &args, const std::string &value) {
+            return std::find(args.begin(), args.end(), value) != args.end();
+        };
+        auto tools_of = [](const std::vector<std::string> &args) {
+            auto at = std::find(args.begin(), args.end(), "--tools");
+            return at != args.end() && at + 1 != args.end() ? at[1] : std::string("missing");
+        };
+        require(tools_of(dr::agent_arguments(AgentKind::Claude, "")) == "" && !has(dr::agent_arguments(AgentKind::Claude, ""), "--allowedTools"),
+                "claude has no tools by default");
+        auto book = dr::agent_arguments(AgentKind::Claude, "", "", {}, {true, false});
+        // File tools are never pre-approved: a bare "Read" allow rule would approve every path.
+        require(tools_of(book) == "Read,Grep,Glob" && !has(book, "--allowedTools") && has(book, "--strict-mcp-config"), "claude book tools");
+        auto both = dr::agent_arguments(AgentKind::Claude, "", "", {}, {true, true});
+        auto allowed = std::find(both.begin(), both.end(), "--allowedTools");
+        require(tools_of(both) == "Read,Grep,Glob,WebSearch,WebFetch" && allowed != both.end() && allowed[1] == "WebSearch,WebFetch",
+                "claude book and web tools; only the web tools are pre-approved");
+        require(tools_of(dr::agent_arguments(AgentKind::Claude, "", "", {}, {false, true})) == "WebSearch,WebFetch", "claude web tools");
+        auto closed = dr::agent_arguments(AgentKind::Codex, "");
+        require(has(closed, "web_search=disabled") && has(closed, "features.shell_tool=false"), "codex closed by default");
+        auto searching = dr::agent_arguments(AgentKind::Codex, "", "", {}, {true, true});
+        require(has(searching, "web_search=live") && !has(searching, "features.shell_tool=false") &&
+                    !has(searching, "features.unified_exec=false") && !has(searching, "features.code_mode_host=false") &&
+                    has(closed, "features.code_mode_host=false") && has(searching, "features.computer_use=false"),
+                "codex book search keeps the shell, web access searches live");
+        for (auto tools : {dr::AgentTools{}, dr::AgentTools{true, false}, dr::AgentTools{true, true}})
+            for (auto kind : {AgentKind::Codex, AgentKind::Claude})
+                for (auto &arg : dr::agent_arguments(kind, "", "", {}, tools))
+                    require(arg.find_first_of("&|<>^%!\"") == arg.npos, "tool arguments are cmd-safe");
+        auto config = [](dr::AgentTools tools) {
+            for (auto &[key, value] : dr::agent_environment(AgentKind::OpenCode, tools))
+                if (key == "OPENCODE_CONFIG_CONTENT") return dr::Json::parse(value);
+            return dr::Json();
+        };
+        auto none = config({});
+        require(none["tools"] == dr::Json{{"*", false}} && none["permission"] == dr::Json{{"*", "deny"}}, "opencode closed by default");
+        auto reading = config({true, false});
+        require(reading["tools"]["grep"] == true && reading["permission"]["read"] == "allow" && reading["permission"]["*"] == "deny" &&
+                    !reading["permission"].contains("webfetch") && !reading["permission"].contains("bash") &&
+                    !reading["permission"].contains("external_directory"),
+                "opencode book search allows only file reading");
+        auto web = config({false, true});
+        require(web["permission"]["webfetch"] == "allow" && web["tools"]["websearch"] == true && !web["tools"].contains("read"), "opencode web tools");
+        auto env = dr::agent_environment(AgentKind::OpenCode, {false, true});
+        require(std::any_of(env.begin(), env.end(), [](auto &pair) { return pair.first == "OPENCODE_ENABLE_EXA"; }), "opencode web search enabled");
+    }
+    // Tool calls are progress, and the answer after them starts a new paragraph.
+    {
+        dr::AgentStream claude_tools(AgentKind::Claude);
+        std::string answer;
+        answer += texts(claude_tools.line(R"({"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null})"));
+        answer += texts(claude_tools.line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"先查一下。"}},"parent_tool_use_id":null})"));
+        auto grep = claude_tools.line(R"({"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t1","name":"Grep","input":{}}},"parent_tool_use_id":null})");
+        require(grep.size() == 1 && grep[0].type == AgentEvent::Type::Status && grep[0].text == "正在检索全书…", "claude book search progress");
+        auto search = claude_tools.line(R"({"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"t2","name":"WebSearch","input":{}}},"parent_tool_use_id":null})");
+        require(search.size() == 1 && search[0].text == "正在联网搜索…", "claude web search progress");
+        answer += texts(claude_tools.line(R"({"type":"stream_event","event":{"type":"message_start","message":{}},"parent_tool_use_id":null})"));
+        answer += texts(claude_tools.line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"第三章写道"}},"parent_tool_use_id":null})"));
+        answer += texts(claude_tools.line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"……"}},"parent_tool_use_id":null})"));
+        require(answer == "先查一下。\n\n第三章写道……", "claude messages around tool calls become paragraphs");
+        dr::AgentStream codex_tools(AgentKind::Codex);
+        auto command = codex_tools.line(R"({"method":"item/started","params":{"item":{"id":"c1","type":"commandExecution","command":"rg x book"}}})");
+        auto web_item = codex_tools.line(R"({"method":"item/started","params":{"item":{"id":"w1","type":"webSearch","query":"x"}}})");
+        require(command.size() == 1 && command[0].text == "正在检索全书…" && web_item.size() == 1 && web_item[0].text == "正在联网搜索…" &&
+                    codex_tools.line(R"({"method":"item/started","params":{"item":{"id":"m1","type":"agentMessage"}}})").empty(),
+                "codex tool progress");
+        dr::AgentStream opencode_tools(AgentKind::OpenCode);
+        auto read = opencode_tools.line(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"1","title":"grep","kind":"search","status":"pending"}}})");
+        auto fetch = opencode_tools.line(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"2","title":"webfetch","kind":"fetch","status":"pending"}}})");
+        require(read.size() == 1 && read[0].text == "正在检索全书…" && fetch.size() == 1 && fetch[0].text == "正在联网搜索…", "opencode tool progress");
+    }
+    {
+        auto settings = dr::default_settings();
+        require(settings["application"]["agentBookSearch"] == false && settings["application"]["agentWebSearch"] == false,
+                "book search and web access default off");
+        auto on = dr::patch_settings(settings, {{"application", {{"agentBookSearch", true}, {"agentWebSearch", true}}}});
+        require(on["application"]["agentBookSearch"] == true && on["application"]["agentWebSearch"] == true, "access switches");
+        rejects([&] { dr::patch_settings(settings, {{"application", {{"agentWebSearch", "yes"}}}}); }, "access switches are booleans");
+    }
     auto names = dr::codex_mcp_server_names("model = \"x\"\n[mcp_servers.node_repl]\n[mcp_servers.node_repl.env]\n  [mcp_servers.\"quoted-one\"]\n[mcp_servers.bad$name]\n[plugins.\"a@b\"]\n");
     require(names == std::vector<std::string>{"node_repl", "quoted-one"}, "codex MCP server names");
     // Settings accept the agent choice and per-CLI models, and reject unsafe model names.
@@ -1009,6 +1089,14 @@ int main()
                         locator.title_at(locator.text().find("第三篇里")) == "第三篇" &&
                         locator.title_at(locator.text().find("第二篇") + 1) == "第二篇",
                     "positions map to the last TOC anchor at or before them");
+            // AI 问书 book search: the index maps every TOC section to its chapter file.
+            const auto files = library.agent_book_files(book_id);
+            require(files.size() == 2 && files[0].first == "book/index.md" && files[1].first == "book/chapters/0001.txt" &&
+                        files[1].second.find("第三篇里的句子") != std::string::npos &&
+                        files[0].second.find("# 《合集》") == 0 && files[0].second.find("- 第三篇（chapters/0001.txt）") != std::string::npos &&
+                        dr::Library::agent_chapter_file(11) == "book/chapters/0012.txt" &&
+                        dr::Library::agent_chapter_file(12344) == "book/chapters/12345.txt",
+                    "the book's text and index for book search");
             // The second note's stored offset is stale, so its section comes from finding the quote.
             for (const auto &[quote, start, length] : {std::tuple{std::string("开篇的句子"), 0, 5}, std::tuple{std::string("第三篇里的句子"), 7, 7}})
                 library.save_annotation(book_id, {{"chapter", 0}, {"href", href}, {"start", start}, {"end", start + length},

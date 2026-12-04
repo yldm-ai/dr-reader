@@ -343,6 +343,54 @@ Json Library::chapter_lengths(const std::string &id) const
     }
     return lengths;
 }
+std::string Library::agent_chapter_file(size_t index)
+{
+    auto number = std::to_string(index + 1);
+    return "book/chapters/" + std::string(number.size() < 4 ? 4 - number.size() : 0, '0') + number + ".txt";
+}
+std::vector<std::pair<std::string, std::string>> Library::agent_book_files(const std::string &id) const
+{
+    const auto book = get(id);
+    const auto &chapters = book.at("chapters");
+    std::vector<std::pair<std::string, std::string>> files;
+    auto one_line = [](std::string text) {
+        std::replace_if(text.begin(), text.end(), [](char c) { return c == '\r' || c == '\n' || c == '\t'; }, ' ');
+        return text;
+    };
+    std::string index = "# 《" + one_line(book.value("title", std::string())) + "》";
+    if (auto author = book.value("author", std::string()); !author.empty()) index += " " + one_line(author);
+    index += "\n\n这是读者正在读的整本书的纯文本，每个文件是一章（按阅读顺序）。先用检索工具按关键词搜索，再读取命中的片段；"
+             "不需要一次读完整本书。\n\n## 章节文件\n\n";
+    std::unordered_map<std::string, size_t> by_href;
+    for (size_t i = 0; i < chapters.size(); ++i)
+    {
+        const auto file = agent_chapter_file(i);
+        const auto href = chapters[i].value("href", std::string());
+        by_href.emplace(href, i);
+        index += "- " + file.substr(5) + "：" + one_line(chapters[i].value("title", std::string())) + "\n";
+        std::string text;
+        try { text = read_file(book_path(id) / "search" / (std::to_string(i) + ".txt")); }
+        catch (const std::exception &) {}
+        files.emplace_back(file, std::move(text));
+    }
+    // The publisher's TOC, mapped to chapter files; one file may hold several sections.
+    const auto &toc = book.value("toc", Json::array());
+    if (!toc.empty())
+    {
+        index += "\n## 目录\n\n";
+        for (const auto &entry : toc)
+        {
+            auto href = entry.value("href", std::string());
+            href = href.substr(0, href.find('#'));
+            auto found = by_href.find(href);
+            index += std::string(2 * std::clamp(entry.value("depth", 0), 0, 8), ' ') + "- " +
+                     one_line(entry.value("title", std::string())) +
+                     (found != by_href.end() ? "（" + agent_chapter_file(found->second).substr(5) + "）" : "") + "\n";
+        }
+    }
+    files.emplace(files.begin(), "book/index.md", std::move(index));
+    return files;
+}
 Json Library::info(const std::string &id) const
 {
     const auto book = get(id);

@@ -276,8 +276,9 @@ export class Reader {
       agent: () => {
         const agent = this.appSettings?.agent ?? "auto";
         // 自动选择 uses each CLI's own defaults.
-        if (agent === "auto") return { agent, model: "", effort: "" };
-        return { agent, model: this.appSettings?.agentModels?.[agent] ?? "", effort: this.appSettings?.agentEfforts?.[agent] ?? "" };
+        const access = { book: Boolean(this.appSettings?.agentBookSearch), web: Boolean(this.appSettings?.agentWebSearch) };
+        if (agent === "auto") return { agent, model: "", effort: "", access };
+        return { agent, model: this.appSettings?.agentModels?.[agent] ?? "", effort: this.appSettings?.agentEfforts?.[agent] ?? "", access };
       },
     });
     this.askScrollbar = new OverlayScrollbar(this.chat.scroller, $("toc-panel"), { top: 4, bottom: 4 });
@@ -2257,7 +2258,8 @@ export class Reader {
     const chapter = this.book.chapters[this.chapter];
     const text = this.doc?.body && !this.atEnd() ? textIndex(this.doc).text : "";
     const { text: excerpt, partial } = excerptAround(text, this.ratio);
-    return { title: this.book.title, author: this.book.author, chapterTitle: this.sectionTitle || chapter?.title, excerpt, partial };
+    return { title: this.book.title, author: this.book.author, chapterTitle: this.sectionTitle || chapter?.title,
+      chapter: chapter ? this.chapter : undefined, excerpt, partial };
   }
 
   /** 问 AI: opens the 问书 tab with the selected passage attached to the next question. */

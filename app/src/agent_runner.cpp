@@ -173,6 +173,8 @@ struct ProcessSpec
     std::function<std::string(std::string_view)> line;
     /** Polled after each line; true ends the process early (a server that has answered). */
     std::function<bool()> done;
+    /** Selects the CLI's environment (opencode's tool permissions). */
+    AgentTools tools;
 };
 struct ProcessResult
 {
@@ -195,6 +197,14 @@ ProcessResult run_process(const ProcessSpec &spec)
                    (std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L"-" +
                     std::to_wstring(++counter));
     std::filesystem::create_directories(workdir);
+    // The temp path may use 8.3 short names (C:\Users\SUXIAO~1\...). Claude Code treats those as
+    // ambiguous and asks before reading, which --print mode denies, so book search would fail.
+    if (DWORD size = GetLongPathNameW(workdir.c_str(), nullptr, 0))
+    {
+        std::wstring full(size, L'\0');
+        full.resize(GetLongPathNameW(workdir.c_str(), full.data(), size));
+        if (!full.empty()) workdir = full;
+    }
     struct Cleanup
     {
         std::filesystem::path dir;
@@ -220,7 +230,7 @@ ProcessResult run_process(const ProcessSpec &spec)
     }
 
     // Inherited environment plus the full search path and the CLI's overrides.
-    auto overrides = agent_environment(spec.agent.kind);
+    auto overrides = agent_environment(spec.agent.kind, spec.tools);
     std::vector<std::pair<std::wstring, std::wstring>> extra{{L"PATH", joined(search_path())}};
     for (auto &[key, value] : overrides) extra.emplace_back(wide(key), wide(value));
     std::wstring block;
@@ -388,18 +398,33 @@ std::optional<AgentExecutable> AgentRunner::find(AgentKind kind)
     return std::nullopt;
 }
 void AgentRunner::start(const std::string &request, const AgentExecutable &agent, const std::string &model,
-                        const std::string &effort, const std::string &prompt)
+                        const std::string &effort, const std::string &prompt, AgentTools tools, std::vector<AgentFile> files)
 {
     validate_agent_model(model);
     validate_agent_effort(effort);
+    for (auto &file : files)
+    {
+        // Only plain relative paths below the working directory.
+        std::filesystem::path path(std::u8string(file.path.begin(), file.path.end()));
+        if (file.path.empty() || path.is_absolute() || path.has_root_name() ||
+            std::any_of(path.begin(), path.end(), [](auto &part) { return part == L".." || part == L"."; }))
+            throw std::runtime_error("书籍文件路径无效");
+    }
     auto run = std::make_shared<Run>();
     run->request = request;
     {
         std::lock_guard lock(mutex_);
+        if (auto early = std::find(cancelled_early_.begin(), cancelled_early_.end(), request); early != cancelled_early_.end())
+        {
+            cancelled_early_.erase(early);
+            throw std::runtime_error("已停止回答");
+        }
         if (runs_.contains(request)) throw std::runtime_error("这个提问已经在进行");
         runs_[request] = run;
     }
-    std::thread([this, run, agent, model, effort, prompt] { execute(run, agent, model, effort, prompt); }).detach();
+    std::thread([this, run, agent, model, effort, prompt, tools, files = std::move(files)]() mutable {
+        execute(run, agent, model, effort, prompt, tools, std::move(files));
+    }).detach();
 }
 void AgentRunner::cancel(const std::string &request)
 {
@@ -409,9 +434,15 @@ void AgentRunner::cancel(const std::string &request)
         found->second->cancelled = true;
         SetEvent(found->second->cancel.get());
     }
+    else
+    {
+        // A run still being prepared; remember a few so a late start is refused.
+        cancelled_early_.push_back(request);
+        if (cancelled_early_.size() > 16) cancelled_early_.erase(cancelled_early_.begin());
+    }
 }
 void AgentRunner::execute(std::shared_ptr<Run> run, AgentExecutable agent, std::string model, std::string effort,
-                          std::string prompt)
+                          std::string prompt, AgentTools tools, std::vector<AgentFile> files)
 {
     const auto label = std::string(agent_label(agent.kind));
     auto finish = [&](AgentUpdate::Type type, std::string text) {
@@ -423,10 +454,21 @@ void AgentRunner::execute(std::shared_ptr<Run> run, AgentExecutable agent, std::
     try
     {
         AgentStream stream(agent.kind);
-        ProcessSpec spec{agent, agent_arguments(agent.kind, model, effort, codex_servers(agent.kind))};
+        ProcessSpec spec{agent, agent_arguments(agent.kind, model, effort, codex_servers(agent.kind), tools)};
+        spec.tools = tools;
         // Codex and opencode run as servers: stdin stays open for the conversation, and the
-        // server is ended once the turn is over (see AgentStream).
-        spec.begin = [&](const std::filesystem::path &workdir) { return stream.start(std::move(prompt), model, effort, utf8(workdir)); };
+        // server is ended once the turn is over (see AgentStream). The book's text goes into the
+        // working directory first, where the file tools may read it.
+        spec.begin = [&](const std::filesystem::path &workdir) {
+            for (auto &file : files)
+            {
+                auto path = workdir / std::filesystem::path(std::u8string(file.path.begin(), file.path.end()));
+                std::filesystem::create_directories(path.parent_path());
+                write_file(path, file.content);
+            }
+            files.clear();
+            return stream.start(std::move(prompt), model, effort, utf8(workdir));
+        };
         spec.interactive = stream.interactive();
         spec.cancel = run->cancel.get();
         spec.timeout_ms = timeout_ms;

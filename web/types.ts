@@ -68,6 +68,10 @@ export interface ApplicationSettings {
   agentModels?: Partial<Record<AgentId, string>>;
   /** Reasoning effort per CLI; empty uses the model's default. */
   agentEfforts?: Partial<Record<AgentId, string>>;
+  /** Every question may search the whole book (its text is given to the CLI's read-only file tools). */
+  agentBookSearch?: boolean;
+  /** Every question may search and read the web. */
+  agentWebSearch?: boolean;
 }
 
 export interface Settings { version?: number; application: ApplicationSettings; reading: ReadingSettings }

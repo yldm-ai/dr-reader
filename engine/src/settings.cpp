@@ -13,6 +13,8 @@ Json default_settings()
     "agent": "auto",
     "agentModels": { "claude": "", "codex": "", "opencode": "" },
     "agentEfforts": { "claude": "", "codex": "", "opencode": "" },
+    "agentBookSearch": false,
+    "agentWebSearch": false,
     "animations": true,
     "librarySort": "added",
     "bookOpeningAnimation": "circles",
@@ -110,6 +112,8 @@ Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object()
  if(p.contains("selectionActions")){auto actions=p["selectionActions"];if(!actions.is_object())throw std::runtime_error("选词菜单设置无效");for(auto key:{"highlight","underline","note","copy","search","dictionary","drDict","ask"})boolean(a["selectionActions"],actions,key);}
  // Reading assistance: which local agent CLI answers, and an optional model and reasoning effort per CLI.
  enumeration(a,p,"agent",{"auto","codex","claude","opencode"});
+ // Book search and web access for every question; off by default, a question can still unlock them.
+ boolean(a,p,"agentBookSearch");boolean(a,p,"agentWebSearch");
  if(p.contains("agentModels")){auto models=p["agentModels"];if(!models.is_object())throw std::runtime_error("模型设置格式无效");for(auto key:{"codex","claude","opencode"}){if(!models.contains(key))continue;if(!models[key].is_string())throw std::runtime_error("模型名称格式无效");auto model=models[key].get<std::string>();validate_agent_model(model);a["agentModels"][key]=model;}}
  if(p.contains("agentEfforts")){auto efforts=p["agentEfforts"];if(!efforts.is_object())throw std::runtime_error("思考强度设置格式无效");for(auto key:{"codex","claude","opencode"}){if(!efforts.contains(key))continue;if(!efforts[key].is_string())throw std::runtime_error("思考强度格式无效");auto effort=efforts[key].get<std::string>();validate_agent_effort(effort);a["agentEfforts"][key]=effort;}}
  if(p.contains("dictionaries")){if(!p["dictionaries"].is_array()||p["dictionaries"].size()>12)throw std::runtime_error("最多添加 12 个查词网站");Json dictionaries=Json::array();std::set<std::string> ids;for(auto& item:p["dictionaries"]){auto id=item.at("id").get<std::string>(),name=item.at("name").get<std::string>(),url=item.at("url").get<std::string>();if(id.empty()||id.size()>64||name.empty()||name.size()>128||!ids.insert(id).second)throw std::runtime_error("查词网站名称或标识无效");validate_url(url);dictionaries.push_back({{"id",id},{"name",name},{"url",url},{"enabled",item.value("enabled",true)}});}a["dictionaries"]=dictionaries;}}

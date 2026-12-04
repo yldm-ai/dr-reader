@@ -1,7 +1,41 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderMarkdown } from '../web/markdown.ts';
-import { buildAgentPrompt, excerptAround, HISTORY_BUDGET } from '../web/agent-prompt.ts';
+import { buildAgentPrompt, chapterFile, excerptAround, HISTORY_BUDGET, questionAccess } from '../web/agent-prompt.ts';
+
+test('a question unlocks book search and web access by command or phrase', () => {
+  assert.deepEqual(questionAccess('/全书 主角最后去了哪里？'), { access: { book: true, web: false }, question: '主角最后去了哪里？' });
+  assert.deepEqual(questionAccess('这个人物的原型是谁 /联网'), { access: { book: false, web: true }, question: '这个人物的原型是谁' });
+  assert.deepEqual(questionAccess('／book /web 问题'), { access: { book: true, web: true }, question: '问题' });
+  assert.deepEqual(questionAccess('/联网').question, '');
+  assert.equal(questionAccess('全书一共出现了几次这个名字？').access.book, true);
+  assert.equal(questionAccess('在整本书里找找伏笔').access.book, true);
+  assert.equal(questionAccess('联网查一下作者的生平').access.web, true);
+  assert.equal(questionAccess('上网搜一下这个典故').access.web, true);
+  // Words that only contain the phrase, and paths that only look like commands, unlock nothing.
+  assert.deepEqual(questionAccess('百科全书和四库全书有什么区别？').access, { book: false, web: false });
+  assert.deepEqual(questionAccess('书里讲的互联网和物联网是什么？').access, { book: false, web: false });
+  assert.deepEqual(questionAccess('a/book 和 /webx'), { access: { book: false, web: false }, question: 'a/book 和 /webx' });
+  assert.deepEqual(questionAccess('这句话是什么意思？').access, { book: false, web: false });
+});
+
+test('the prompt tells the model which tools it may use', () => {
+  const context = { title: '书', chapter: 11, excerpt: '正文' };
+  const closed = buildAgentPrompt(context, [], '问');
+  assert.match(closed, /不要使用工具、读取文件、联网或执行命令/);
+  assert.doesNotMatch(closed, /book\//);
+  const book = buildAgentPrompt(context, [], '问', '', { book: true, web: false });
+  assert.equal(chapterFile(11), 'book/chapters/0012.txt');
+  assert.match(book, /book\/index\.md/);
+  assert.match(book, /当前所在章节的文件是 book\/chapters\/0012\.txt/);
+  assert.match(book, /不要一次读完整本书/);
+  assert.match(book, /不要联网/);
+  const web = buildAgentPrompt(context, [], '问', '', { book: false, web: true });
+  assert.match(web, /可以联网搜索/);
+  assert.match(web, /注明来源链接/);
+  assert.match(web, /不要读取文件或执行命令/);
+  assert.doesNotMatch(web, /book\//);
+});
 
 test('markdown escapes every character before adding its own fixed tags', () => {
   const html = renderMarkdown('<img src=x onerror=alert(1)> **粗** `<b>` [链接](javascript:alert(1)) "引号"');

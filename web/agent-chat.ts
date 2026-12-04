@@ -1,15 +1,20 @@
 import { call, escape, errorMessage, onHostEvent, toast } from './bridge.ts';
 import { icon } from './icons.ts';
 import { renderMarkdown } from './markdown.ts';
-import { buildAgentPrompt, QUOTE_BUDGET } from './agent-prompt.ts';
-import type { ChatTurn, ReadingContext } from './agent-prompt.ts';
+import { buildAgentPrompt, questionAccess, QUOTE_BUDGET } from './agent-prompt.ts';
+import type { AgentAccess, ChatTurn, ReadingContext } from './agent-prompt.ts';
 import type { AgentChoice, AgentId } from './types.ts';
 
-/** What the reader supplies: the passage being read and the configured agent. */
+/**
+ * What the reader supplies: the passage being read, the configured agent, and whether book search
+ * and web access are switched on in settings (a question may also unlock them, see questionAccess).
+ */
 export interface AgentChatHost {
   context(): ReadingContext | null;
-  agent(): { agent: AgentChoice; model: string; effort: string };
+  agent(): { agent: AgentChoice; model: string; effort: string; access?: Partial<AgentAccess> };
 }
+/** How an answer's capabilities are named in its footer. */
+const accessLabel = (access?: AgentAccess) => [access?.book && '全书检索', access?.web && '联网'].filter(Boolean).join(' · ');
 /** A saved turn; assistant turns record which CLI, model and effort answered. */
 export interface ConversationMessage {
   role: 'user' | 'assistant';
@@ -21,6 +26,8 @@ export interface ConversationMessage {
   effort?: string;
   stopped?: boolean;
   createdAt?: number;
+  /** Book search and web access the answer could use; shown for this session, not saved. */
+  access?: AgentAccess;
 }
 export interface Conversation {
   id: string;
@@ -38,12 +45,15 @@ interface Active {
   bookId: string;
   session: Session;
   question: string;
+  /** The question as typed, with any /全书 or /联网 command, for 重试. */
+  typed: string;
   quote: string;
   answer: string;
   agent: AgentId | '';
   label: string;
   model: string;
   effort: string;
+  access: AgentAccess;
   turn: HTMLElement;
   body: HTMLElement;
   meta: HTMLElement;
@@ -169,7 +179,7 @@ export class AgentChat {
   }
 
   private renderEmpty(): void {
-    this.thread.innerHTML = '<p class="panel-hint">选中正文后点「问 AI」，或直接提问。<br>回答由本机的 Codex、Claude Code 或 opencode 生成，可在应用设置中选择。对话保存在这本书的阅读数据中，可在「历史」中找回。</p>';
+    this.thread.innerHTML = '<p class="panel-hint">选中正文后点「问 AI」，或直接提问。<br>回答由本机的 Codex、Claude Code 或 opencode 生成，可在应用设置中选择。对话保存在这本书的阅读数据中，可在「历史」中找回。<br>问题里写「全书」或 /全书，可让 AI 检索整本书；写「联网」或 /联网，可让 AI 上网查资料。也可在应用设置中常开。</p>';
   }
 
   /** Opens a saved conversation of the current book. */
@@ -255,15 +265,20 @@ export class AgentChat {
     }
   }
 
-  async ask(question: string): Promise<void> {
-    question = question.trim();
-    if (!question || this.active) return;
+  async ask(typed: string): Promise<void> {
+    if (!typed.trim() || this.active) return;
     const context = this.host.context();
     if (!context || !this.bookId) { toast('请先打开一本书'); return; }
+    const { agent, model, effort, access: enabled } = this.host.agent();
+    // Settings switch a capability on for every question; a phrase or command in this one may
+    // unlock it just here.
+    const unlocked = questionAccess(typed);
+    const question = unlocked.question;
+    if (!question) { toast('请在 /全书 或 /联网 后面写上问题'); return; }
+    const access: AgentAccess = { book: Boolean(enabled?.book) || unlocked.access.book, web: Boolean(enabled?.web) || unlocked.access.web };
     this.hideHistory();
     const quote = this.quote;
-    const { agent, model, effort } = this.host.agent();
-    const prompt = buildAgentPrompt(context, this.turns(), question, quote);
+    const prompt = buildAgentPrompt(context, this.turns(), question, quote, access);
     if (!this.session.messages.length) this.thread.replaceChildren();
     this.thread.append(this.userTurn(question, quote));
     const turn = document.createElement('div');
@@ -271,18 +286,20 @@ export class AgentChat {
     turn.innerHTML = '<div class="ask-answer-body markdown"></div><div class="ask-meta">正在思考…</div>';
     this.thread.append(turn);
     const request = crypto.randomUUID();
-    this.active = { request, bookId: this.bookId, session: this.session, question, quote, answer: '', agent: '', label: '', model, effort,
+    this.active = { request, bookId: this.bookId, session: this.session, question, typed, quote, answer: '', agent: '', label: '', model, effort, access,
       turn, frame: 0, stopped: false, body: turn.querySelector('.ask-answer-body')!, meta: turn.querySelector('.ask-meta')! };
     this.input.value = '';
     this.attach('');
     this.setBusy(true);
     this.reveal(turn);
     try {
-      const started = await call<{ agent: AgentId; label: string }>('agent.ask', { request, agent, model, effort, prompt });
+      const started = await call<{ agent: AgentId; label: string }>('agent.ask',
+        { request, agent, model, effort, prompt, book: this.bookId, bookSearch: access.book, webSearch: access.web });
       if (this.active?.request === request) {
         this.active.agent = started.agent;
         this.active.label = started.label;
-        if (!this.active.answer) this.active.meta.textContent = `${started.label} 正在思考…`;
+        const using = accessLabel(access);
+        if (!this.active.answer) this.active.meta.textContent = `${started.label}${using ? `（${using}）` : ''} 正在思考…`;
       }
     } catch (error) {
       if (this.active?.request === request) this.fail(errorMessage(error));
@@ -335,7 +352,7 @@ export class AgentChat {
     }
     const now = Math.floor(Date.now() / 1000);
     const answer: ConversationMessage = { role: 'assistant', text: active.answer, agent: active.agent, label: active.label,
-      model: active.model, effort: active.effort, stopped, createdAt: now };
+      model: active.model, effort: active.effort, stopped, createdAt: now, access: active.access };
     const session = active.session;
     session.messages.push({ role: 'user', text: active.question, quote: active.quote || undefined, createdAt: now }, answer);
     session.title ||= titleOf(active.question);
@@ -364,7 +381,7 @@ export class AgentChat {
       active.turn.remove();
       if (!this.session.messages.length) this.renderEmpty();
       this.attach(active.quote);
-      this.ask(active.question);
+      this.ask(active.typed);
     };
     active.meta.append(retry);
   }
@@ -394,7 +411,8 @@ export class AgentChat {
     const meta = document.createElement('div');
     meta.className = 'ask-meta';
     const label = document.createElement('span');
-    label.textContent = `${message.label || 'AI'}${message.stopped ? ' · 已停止' : ''}`;
+    const using = accessLabel(message.access);
+    label.textContent = `${message.label || 'AI'}${using ? ` · ${using}` : ''}${message.stopped ? ' · 已停止' : ''}`;
     if (message.model || message.effort) label.title = [message.model, message.effort].filter(Boolean).join(' · ');
     const copy = document.createElement('button');
     copy.type = 'button';

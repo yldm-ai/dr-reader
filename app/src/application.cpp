@@ -681,8 +681,37 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
             agent = AgentRunner::find(*kind);
             if (!agent) throw std::runtime_error(std::string("没有找到 ") + agent_label(*kind) + "，请确认已安装并能在终端中运行");
         }
-        runner().start(request, *agent, model, effort, prompt);
-        webview_.send({{"id", id}, {"result", {{"agent", agent_id(agent->kind)}, {"label", agent_label(agent->kind)}}}});
+        // Book search and web access are off unless the page asks for them (a setting, or a
+        // phrase in the question; see web/agent-prompt.ts questionAccess).
+        AgentTools tools{params.value("bookSearch", false), params.value("webSearch", false)};
+        const Json started{{"agent", agent_id(agent->kind)}, {"label", agent_label(agent->kind)}};
+        if (!tools.book)
+        {
+            runner().start(request, *agent, model, effort, prompt, tools);
+            webview_.send({{"id", id}, {"result", started}});
+            return true;
+        }
+        // The book's text is read on the worker queue, with the library's other reads, and the
+        // run starts back on this thread.
+        const auto book = params.at("book").get<std::string>();
+        enqueue([this, runner, id, request, agent = *agent, model, effort, prompt, tools, book, started] {
+            std::vector<AgentFile> files;
+            std::string error;
+            try
+            {
+                for (auto &[path, content] : library_.agent_book_files(book)) files.push_back({path, std::move(content)});
+            }
+            catch (const std::exception &failure) { error = std::string("无法准备全书内容：") + failure.what(); }
+            window_.post([=, this, files = std::move(files)]() mutable {
+                try
+                {
+                    if (!error.empty()) throw std::runtime_error(error);
+                    runner().start(request, agent, model, effort, prompt, tools, std::move(files));
+                    webview_.send({{"id", id}, {"result", started}});
+                }
+                catch (const std::exception &failure) { webview_.send({{"id", id}, {"error", failure.what()}}); }
+            });
+        });
     }
     catch (const std::exception &error)
     {

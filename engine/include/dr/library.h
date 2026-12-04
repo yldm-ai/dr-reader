@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <memory>
 #include <string_view>
+#include <utility>
+#include <vector>
 namespace dr
 {
 class Library
@@ -26,6 +28,12 @@ class Library
     // Visible characters per chapter (UTF-16 units, whitespace excluded) from the search text,
     // for estimating whole-book page counts without loading every chapter.
     Json chapter_lengths(const std::string &id) const;
+    // The book as plain text for AI 问书's book search: {relative path, content} pairs, namely
+    // "book/index.md" (title, chapter files, TOC mapped to files) and "book/chapters/NNNN.txt"
+    // (1-based, from the import's search text). Nothing is sent anywhere by this call.
+    std::vector<std::pair<std::string, std::string>> agent_book_files(const std::string &id) const;
+    // The file name agent_book_files uses for a 0-based chapter index.
+    static std::string agent_chapter_file(size_t index);
     // Book details: OPF metadata re-read from the cached package, library state and word counts.
     Json info(const std::string &id) const;
     Json settings() const;

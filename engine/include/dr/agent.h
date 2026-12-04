@@ -36,6 +36,21 @@ const char *agent_id(AgentKind kind);
 const char *agent_executable(AgentKind kind);
 /** Display name for messages. */
 const char *agent_label(AgentKind kind);
+/**
+ * What a run may use beyond the prompt. Both are off by default, and the CLI then runs without any
+ * tool. `book`: read-only file tools (read, grep, glob, list) confined to the run's working
+ * directory, where the runner writes the book's plain text, so the model retrieves passages on
+ * demand instead of receiving the whole book in the prompt. `web`: the CLI's web search and page
+ * fetch tools.
+ *
+ * Codex has no separate read-only file tool: `book` keeps its shell tool, inside the read-only
+ * sandbox the thread is started with (no writes, no network for commands).
+ */
+struct AgentTools
+{
+    bool book = false;
+    bool web = false;
+};
 /** Throws for model names that are not plain identifiers; empty means the CLI's default. */
 void validate_agent_model(std::string_view model);
 /** Throws unless the reasoning effort is a plain word such as "high"; empty means the default. */
@@ -46,12 +61,12 @@ void validate_agent_effort(std::string_view effort);
  * `effort` is the reasoning effort: Claude `--effort`; Codex and opencode, which run as servers,
  * receive model and effort in their protocol requests (see AgentStream::start). They are still
  * validated here. `codex_mcp_servers` are the user's configured Codex MCP servers, which are
- * switched off by name.
+ * switched off by name. `tools` opens the read-only book tools and web access (see AgentTools).
  */
 std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model, std::string_view effort = {},
-                                         const std::vector<std::string> &codex_mcp_servers = {});
+                                         const std::vector<std::string> &codex_mcp_servers = {}, AgentTools tools = {});
 /** Extra environment variables for the child process. */
-std::vector<std::pair<std::string, std::string>> agent_environment(AgentKind kind);
+std::vector<std::pair<std::string, std::string>> agent_environment(AgentKind kind, AgentTools tools = {});
 /** Names of `[mcp_servers.<name>]` tables in a Codex config.toml, limited to safe identifiers. */
 std::vector<std::string> codex_mcp_server_names(std::string_view config_toml);
 
@@ -60,7 +75,7 @@ struct AgentEvent
     enum class Type
     {
         Text,   // answer text to append
-        Status, // transient progress, e.g. a retry
+        Status, // transient progress, e.g. a retry or a book search
         Error   // the run failed; text explains why
     };
     Type type;
@@ -108,6 +123,8 @@ class AgentStream
     std::string answer_;
     std::string last_error_;
     std::string last_part_;
+    /** Claude Code: a new assistant message (after a tool call) starts a new paragraph. */
+    bool new_message_ = false;
     std::string prompt_, model_, effort_, cwd_;
     std::string session_; // Codex thread id or ACP session id
     std::string reply_;

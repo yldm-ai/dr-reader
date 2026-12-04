@@ -3,7 +3,10 @@
 // Usage: dr-agent <codex|claude|opencode> [model] [--cancel-after <ms>] < prompt.txt
 //        dr-agent <codex|claude|opencode> --models
 //        --effort <level> sets the reasoning effort
+//        --library <data dir> --book <id> enables book search over that library book
+//        --web enables web search
 #include "../app/src/agent_runner.h"
+#include "dr/library.h"
 #include "dr/paths.h"
 #include <windows.h>
 #include <future>
@@ -65,13 +68,26 @@ int wmain(int argc, wchar_t **argv)
         case dr::AgentUpdate::Type::Error: std::cout << "\n[error] " << update.text << "\n"; outcome.set_value(1); break;
         }
     });
-    std::string model, effort;
+    std::string model, effort, book;
+    dr::fs::path library;
+    dr::AgentTools tools;
     unsigned long cancel_after = 0;
     for (int i = 2; i < argc; ++i)
         if (std::wstring_view(argv[i]) == L"--cancel-after" && i + 1 < argc) cancel_after = std::stoul(argv[++i]);
         else if (std::wstring_view(argv[i]) == L"--effort" && i + 1 < argc) effort = narrow(argv[++i]);
+        else if (std::wstring_view(argv[i]) == L"--library" && i + 1 < argc) library = argv[++i];
+        else if (std::wstring_view(argv[i]) == L"--book" && i + 1 < argc) book = narrow(argv[++i]);
+        else if (std::wstring_view(argv[i]) == L"--web") tools.web = true;
         else model = narrow(argv[i]);
-    runner.start("cli", *agent, model, effort, prompt);
+    std::vector<dr::AgentFile> files;
+    if (!book.empty())
+    {
+        // Book search over a library book, as AI 问书 does with the setting or /全书.
+        tools.book = true;
+        for (auto &[path, content] : dr::Library(library).agent_book_files(book)) files.push_back({path, std::move(content)});
+        std::cerr << "book files: " << files.size() << "\n";
+    }
+    runner.start("cli", *agent, model, effort, prompt, tools, std::move(files));
     if (cancel_after)
     {
         Sleep(cancel_after);

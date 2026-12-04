@@ -70,7 +70,7 @@ void validate_agent_effort(std::string_view effort)
         throw std::runtime_error("思考强度只能包含字母、数字、_ 和 -");
 }
 std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model, std::string_view effort,
-                                         const std::vector<std::string> &codex_mcp_servers)
+                                         const std::vector<std::string> &codex_mcp_servers, AgentTools tools)
 {
     validate_agent_model(model);
     validate_agent_effort(effort);
@@ -78,26 +78,39 @@ std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model,
     switch (kind)
     {
     case AgentKind::Claude:
-        // No built-in tools, no MCP servers, no project settings or slash commands, and nothing
-        // written to the user's session list. User settings stay on: they may hold the API key,
-        // gateway or default model the CLI is configured with.
+    {
+        // No built-in tools unless the reader allowed them, no MCP servers, no project settings
+        // or slash commands, and nothing written to the user's session list. User settings stay
+        // on: they may hold the API key, gateway or default model the CLI is configured with.
+        // Read, Grep and Glob need no approval inside the working directory and ask outside it,
+        // which --print mode denies; they are deliberately not pre-approved, since a bare "Read"
+        // allow rule would approve every path. The web tools ask every time, so they are.
+        std::string list;
+        if (tools.book) list += "Read,Grep,Glob";
+        if (tools.web) list += std::string(list.empty() ? "" : ",") + "WebSearch,WebFetch";
         args = {"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--tools", "", "--strict-mcp-config", "--setting-sources", "user",
+                "--tools", list, "--strict-mcp-config", "--setting-sources", "user",
                 "--disable-slash-commands", "--no-session-persistence"};
+        if (tools.web) args.insert(args.end(), {"--allowedTools", "WebSearch,WebFetch"});
         if (!model.empty()) args.insert(args.end(), {"--model", std::string(model)});
         if (!effort.empty()) args.insert(args.end(), {"--effort", std::string(effort)});
         break;
+    }
     case AgentKind::Codex:
     {
         // `codex app-server` keeps the user's config (model, provider); the thread itself is
         // started read-only, ephemeral and without approvals (AgentStream). Tool features are
         // switched off here. Feature names change between releases; unknown ones are ignored, and
         // the read-only sandbox stays the guard. Values are bare words: Codex reads a value that
-        // is not valid TOML as a string.
-        args = {"app-server", "--listen", "stdio://", "-c", "approval_policy=never", "-c", "web_search=disabled",
-                "-c", "project_doc_max_bytes=0", "-c", "notify=[]"};
-        for (auto feature : {"shell_tool", "unified_exec", "hooks", "plugins", "apps", "multi_agent", "code_mode",
-                             "code_mode_host", "view_image", "image_generation", "browser_use", "computer_use"})
+        // is not valid TOML as a string. Book search keeps the shell (Codex reads files through
+        // it); web access turns on live web search.
+        args = {"app-server", "--listen", "stdio://", "-c", "approval_policy=never", "-c",
+                tools.web ? "web_search=live" : "web_search=disabled", "-c", "project_doc_max_bytes=0", "-c", "notify=[]"};
+        std::vector<const char *> off{"hooks", "plugins", "apps", "multi_agent", "code_mode", "view_image",
+                                      "image_generation", "browser_use", "computer_use"};
+        // Codex 0.172 runs shell commands through the code-mode host; book search needs both.
+        if (!tools.book) off.insert(off.begin(), {"shell_tool", "unified_exec", "code_mode_host"});
+        for (auto feature : off)
             args.insert(args.end(), {"-c", std::string("features.") + feature + "=false"});
         for (auto &name : codex_mcp_servers)
             if (identifier(name)) args.insert(args.end(), {"-c", "mcp_servers." + name + ".enabled=false"});
@@ -111,7 +124,7 @@ std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model,
     }
     return args;
 }
-std::vector<std::pair<std::string, std::string>> agent_environment(AgentKind kind)
+std::vector<std::pair<std::string, std::string>> agent_environment(AgentKind kind, AgentTools tools)
 {
     switch (kind)
     {
@@ -119,10 +132,27 @@ std::vector<std::pair<std::string, std::string>> agent_environment(AgentKind kin
         // The user's CLAUDE.md and auto memory describe their coding work, not this book.
         return {{"CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"}, {"CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"}, {"NO_COLOR", "1"}};
     case AgentKind::OpenCode:
-        // Inline config overrides the user's: every tool off, every permission denied, no MCP.
-        return {{"OPENCODE_CONFIG_CONTENT",
-                 R"({"tools":{"*":false},"permission":{"*":"deny"},"mcp":{},"share":"disabled","autoupdate":false})"},
-                {"NO_COLOR", "1"}};
+    {
+        // Inline config overrides the user's: every tool off and every permission denied except
+        // the ones this run allows, no MCP. Files outside the working directory stay denied
+        // (external_directory falls under "*").
+        Json enabled{{"*", false}}, permission{{"*", "deny"}};
+        std::vector<const char *> allowed;
+        if (tools.book) allowed.insert(allowed.end(), {"read", "grep", "glob", "list"});
+        if (tools.web) allowed.insert(allowed.end(), {"webfetch", "websearch"});
+        for (auto name : allowed)
+        {
+            enabled[name] = true;
+            permission[name] = "allow";
+        }
+        std::vector<std::pair<std::string, std::string>> env{
+            {"OPENCODE_CONFIG_CONTENT",
+             Json{{"tools", enabled}, {"permission", permission}, {"mcp", Json::object()}, {"share", "disabled"}, {"autoupdate", false}}.dump()},
+            {"NO_COLOR", "1"}};
+        // opencode offers websearch (through Exa) only to its own provider unless this is set.
+        if (tools.web) env.emplace_back("OPENCODE_ENABLE_EXA", "1");
+        return env;
+    }
     default: return {{"NO_COLOR", "1"}};
     }
 }
@@ -269,10 +299,24 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
         {
             const auto &inner = child(event, "event");
             const auto inner_type = string_at(inner, "type");
-            if (inner_type == "content_block_delta" && string_at(child(inner, "delta"), "type") == "text_delta")
-                append(events, string_at(child(inner, "delta"), "text"), false);
-            else if (inner_type == "content_block_start" && string_at(child(inner, "content_block"), "type") == "text")
-                append(events, string_at(child(inner, "content_block"), "text"), false);
+            const auto &block = child(inner, "content_block");
+            auto add_text = [&](std::string value) {
+                if (value.empty()) return;
+                append(events, std::move(value), std::exchange(new_message_, false));
+            };
+            // Each model step after a tool call is a new message: a new paragraph.
+            if (inner_type == "message_start") new_message_ = true;
+            else if (inner_type == "content_block_delta" && string_at(child(inner, "delta"), "type") == "text_delta")
+                add_text(string_at(child(inner, "delta"), "text"));
+            else if (inner_type == "content_block_start" && string_at(block, "type") == "text")
+                add_text(string_at(block, "text"));
+            else if (inner_type == "content_block_start" && string_at(block, "type") == "tool_use")
+            {
+                const auto name = string_at(block, "name");
+                events.push_back({AgentEvent::Type::Status, name == "WebSearch" ? "正在联网搜索…"
+                                                            : name == "WebFetch" ? "正在读取网页…"
+                                                                                 : "正在检索全书…"});
+            }
         }
         else if (type == "system" && string_at(event, "subtype") == "api_retry")
         {
@@ -317,6 +361,13 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
             auto item = string_at(params, "itemId");
             append(events, string_at(params, "delta"), item != last_part_);
             last_part_ = item;
+        }
+        else if (method == "item/started")
+        {
+            // Tool items while the book or the web is searched.
+            const auto item = string_at(child(params, "item"), "type");
+            if (item == "commandExecution") events.push_back({AgentEvent::Type::Status, "正在检索全书…"});
+            else if (item == "webSearch") events.push_back({AgentEvent::Type::Status, "正在联网搜索…"});
         }
         else if (method == "turn/completed")
         {
@@ -366,6 +417,14 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
                 auto message = string_at(update, "messageId");
                 append(events, string_at(content, "text"), message != last_part_);
                 last_part_ = message;
+            }
+            else if (string_at(update, "sessionUpdate") == "tool_call")
+            {
+                // ACP tool kinds: fetch for web pages and search, read/search for files.
+                const auto tool = string_at(update, "kind");
+                const auto title = string_at(update, "title");
+                const bool web = tool == "fetch" || title.find("web") != title.npos || title.find("Web") != title.npos;
+                events.push_back({AgentEvent::Type::Status, web ? "正在联网搜索…" : "正在检索全书…"});
             }
         }
         break;

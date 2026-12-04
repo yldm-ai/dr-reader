@@ -81,7 +81,9 @@ export class SettingsPanel {
  <div id="app-agent-model-custom-row" class="app-row" hidden>${label('其他模型','填写该工具能识别的模型名称，按 Enter 保存','app-agent-model-custom-label')}<input id="app-agent-model-custom" class="app-text-input" maxlength="128" spellcheck="false" autocomplete="off" aria-labelledby="app-agent-model-custom-label"></div>
  <div class="app-row">${label('思考强度','<span id="app-agent-effort-status"></span>','app-agent-effort-label')}<div class="agent-control"><select id="app-agent-effort" aria-labelledby="app-agent-effort-label"></select></div></div>
  <div id="app-agent-effort-custom-row" class="app-row" hidden>${label('其他强度','填写该工具能识别的强度名称，按 Enter 保存','app-agent-effort-custom-label')}<input id="app-agent-effort-custom" class="app-text-input" maxlength="32" spellcheck="false" autocomplete="off" aria-labelledby="app-agent-effort-custom-label"></div>
- <div class="app-row app-row-stack">${label('本机检测','自动选择时，按 Codex、Claude Code、opencode 的顺序使用第一个找到的工具')}<ul id="app-agent-status" class="agent-status"></ul><p class="setting-note">提问时，选中的文字、当前章节阅读位置附近的正文和本次对话会发送给该工具所连接的模型服务。工具在临时目录中以只读、不调用工具的方式运行，不会写入你的项目或会话列表。</p></div>`)
+ <label class="app-row checkbox-row">${label('检索整本书','每次提问都允许 AI 在整本书中按需检索、读取相关段落，而不是一次读入全书；关闭时也可在问题里写「全书」或 /全书 单次开启')}<input id="app-agent-book-search" type="checkbox"></label>
+ <label class="app-row checkbox-row">${label('联网检索','每次提问都允许 AI 搜索网络、读取网页来补充资料；关闭时也可在问题里写「联网」或 /联网 单次开启')}<input id="app-agent-web-search" type="checkbox"></label>
+ <div class="app-row app-row-stack">${label('本机检测','自动选择时，按 Codex、Claude Code、opencode 的顺序使用第一个找到的工具')}<ul id="app-agent-status" class="agent-status"></ul><p class="setting-note">提问时，选中的文字、当前章节阅读位置附近的正文和本次对话会发送给该工具所连接的模型服务。工具在临时目录中以只读方式运行，不会写入你的项目或会话列表；默认不调用任何工具。检索整本书时，全书纯文本会放进这个临时目录，AI 用只读的检索工具读取其中与问题相关的段落（Codex 通过只读沙箱中的命令读取），回答结束后目录即删除。联网检索使用该工具自带的网络搜索，搜索词和读取的网页地址会经由它的服务发出。</p></div>`)
  +group('about','关于',`<div class="app-row about"><img class="brand-mark" src="${logoUrl}" alt="" width="30" height="32"><span class="app-row-label">DR Reader<small>0.2.0 · 本地阅读与笔记</small></span></div>
  <div class="app-row app-row-stack">${label('数据目录','书库与 SQLite 笔记数据库 reader.sqlite3')}<code id="data-path" class="storage-path"></code></div>`);
  const reading=`<section><h3>阅读方式</h3>${segmented('mode','翻页与滚动',[['paged','左右翻页','paged'],['scroll','上下滚动','scroll']])}${segmented('layout','页面布局',[['single','单页','page-single'],['double','双页','page-double']])}<p class="setting-note">左右翻页：点击正文右侧翻下一页，左侧翻上一页。滚轮和方向键也可翻页；选中文字、点击链接和标注时不会翻页。上下滚动：滚轮连续滚动正文。</p></section><section><h3>页面主题</h3>${themes('reading',readingThemes)}<div class="setting-row texture-row"><span id="setting-background-label">背景</span><div class="theme-textures" role="radiogroup" aria-labelledby="setting-background-label">${readingBackgrounds.map(([value,text])=>`<button type="button" class="theme-texture" role="radio" data-setting-background="${value}" aria-checked="false"><span class="theme-texture-sample"></span><span>${text}</span></button>`).join('')}</div></div><p class="setting-note">只影响阅读页面，应用外观在应用设置中单独调整。</p></section>
@@ -119,6 +121,8 @@ export class SettingsPanel {
  this.selectControls.set('agent',new SelectControl($<HTMLSelectElement>('app-agent')));
  $('app-agent').onchange=()=>{this.customChoice={model:false,effort:false};this.update('application',{agent:$<HTMLSelectElement>('app-agent').value as AgentChoice});this.loadAgentModels();};
  $('app-agent-detect').onclick=()=>this.detectAgents(true);
+ $('app-agent-book-search').onchange=()=>this.update('application',{agentBookSearch:input('app-agent-book-search').checked});
+ $('app-agent-web-search').onchange=()=>this.update('application',{agentWebSearch:input('app-agent-web-search').checked});
  this.selectControls.set('agent-model',new SelectControl($<HTMLSelectElement>('app-agent-model'),{placeholder:'搜索模型',count:n=>`${n} 个模型，输入名称缩小范围`,empty:'没有匹配的模型'}));
  this.selectControls.set('agent-effort',new SelectControl($<HTMLSelectElement>('app-agent-effort')));
  $('app-agent-model-refresh').onclick=()=>this.loadAgentModels(true);
@@ -177,6 +181,7 @@ export class SettingsPanel {
   * model (or the CLI's default model). 自动选择 has no single CLI to configure.
   */
  syncAgent(){const a=this.value!.application,agent=a.agent||'auto',auto=agent==='auto';
+ input('app-agent-book-search').checked=Boolean(a.agentBookSearch);input('app-agent-web-search').checked=Boolean(a.agentWebSearch);
  // The saved tool is shown on every open, not only the select's first option.
  $<HTMLSelectElement>('app-agent').value=agent;this.selectControls.get('agent')?.sync();
  const state=auto?undefined:this.agentModels.get(agent),models=state?.models;

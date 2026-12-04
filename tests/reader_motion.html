@@ -66,7 +66,12 @@ try {
           'StPageFlip root and shadows must stay 2D so snapshot text keeps ClearType');
         check(engine.dataset.density === (effect === 'turn-hard' ? 'hard' : 'soft'), 'wrong page material');
         // The turn plays on the compositor: keyframes of transform, clip-path and opacity only.
-        const playing = engine.getAnimations({ subtree: true });
+        // The flat copy of the destination (motion.ts revealFrames) is the one main-thread animation:
+        // it only sharpens what the windows already show, so lagging behind them cannot expose a page.
+        const flat = engine.querySelector('.stf__block > .motion-page');
+        check(flat && flat.getAnimations().length === 1 && getComputedStyle(flat).transform === 'none',
+          `${effect} ${corner} ${direction}: a flat, untransformed copy of the destination must lie among the pages`);
+        const playing = engine.getAnimations({ subtree: true }).filter(animation => animation.effect.target !== flat);
         const animated = new Set(playing.flatMap(animation => animation.effect.getKeyframes()
           .flatMap(keyframe => Object.keys(keyframe).filter(key => !['offset', 'easing', 'composite', 'computedOffset'].includes(key)))));
         // A clip-path animation is advanced by the main thread: busy, it held the cut behind the moving
@@ -77,7 +82,7 @@ try {
         // Soft pages curl forward, or uncurl the previous page backward, with a flap copy.
         const copied = effect !== 'turn-hard';
         check(engine.dataset.pageCount === (copied ? '3' : '2'), 'unexpected page count');
-        const snapshots = [...engine.querySelectorAll('iframe')];
+        const snapshots = [...engine.querySelectorAll('.stf__item iframe')];
         check(snapshots.length === (copied ? 3 : 2), 'unexpected temporary document count');
         check(snapshots.every(item => item.contentWindow.innerWidth === width &&
           item.contentDocument.body.textContent.includes('第一页')), `snapshot width or real text changed: ${JSON.stringify({
@@ -271,9 +276,11 @@ try {
         check([...engine.querySelectorAll('.stf__outerShadow, .stf__innerShadow')]
           .every(shadow => getComputedStyle(shadow).opacity === '0'), 'curl shadows must vanish before cleanup');
         // The sheet lands a fraction of a pixel short of the spine; what is left of the page being
-        // turned stood there as a hairline (white for an illustration on a dark theme).
+        // turned stood there as a hairline (white for an illustration on a dark theme). The flat copy
+        // of the destination covers it from the rest; the page itself is not faded, which took it off
+        // ClearType for the whole turn.
         const turned = engine.querySelectorAll('.stf__item')[engine.dataset.direction === 'forward' ? 1 : 2];
-        check(turned.style.opacity === '0', 'the page being turned must not linger as a hairline at the spine');
+        check(!turned.style.opacity || turned.style.opacity === '1', 'the page on show must not be faded (it would lose ClearType)');
         check(host.querySelector('.stpageflip-spine')?.style.opacity === '1',
           'the spine must be fully back on the landing frame so cleanup does not pop it in');
         check(spineFaded.has(render), 'the spine must fade while the soft flap slides over it');
@@ -324,7 +331,8 @@ try {
       check(Math.abs(engine.getBoundingClientRect().width - 980) < 1, 'the spread engine must fill the reading width');
       check(engine.getAnimations({ subtree: true }).length >= 2 || host.querySelector('.stpageflip-spine')?.getAnimations().length,
         `${effect} ${direction}: the spread turn must play as compositor animations`);
-      check(engine.getAnimations({ subtree: true }).every(animation => animation.effect.getKeyframes().every(keyframe => !('clipPath' in keyframe))),
+      check(engine.getAnimations({ subtree: true }).filter(animation => !animation.effect.target.matches('.stf__block > .motion-page'))
+        .every(animation => animation.effect.getKeyframes().every(keyframe => !('clipPath' in keyframe))),
         `${effect} ${direction}: the spread turn must cut its pages with windows, not animated clip-paths`);
       // A cut page's paper is cut with it: the shell itself paints nothing, or it covered the page beneath.
       check([...engine.querySelectorAll('.stf__item')].filter(item => item.querySelector(':scope > .stf__cut')).every(item => {
@@ -345,12 +353,21 @@ try {
       const spines = host.querySelectorAll('.stpageflip-spine');
       // The per-copy spines of sliding spreads stay off: the landing copy would double this one.
       check(engine.closest('.page-motion').dataset.spread === 'false', `${effect} ${direction}: a page turn must not give its copies spines`);
-      check(spines.length === 1 && spines[0].parentElement === engine.querySelector('.stf__block') &&
-        Number(getComputedStyle(spines[0]).zIndex) > 10, `${effect} ${direction}: the spine must sit above the turning pages and shadows`);
+      // In the overlay, above the engine (z-index 0) and the flat copy that ends the turn.
+      check(spines.length === 1 && spines[0].parentElement === engine.closest('.page-motion') &&
+        Number(getComputedStyle(spines[0]).zIndex) === 6, `${effect} ${direction}: the spine must sit above the turning pages and shadows`);
+      // The flat copy of the destination: never transformed, uncovering the bottom page's part under the
+      // sheet, then the whole spread above the sheet (z-index 6 in the block) from the rest.
+      const flat = engine.querySelector('.stf__block > .motion-page');
+      const flatFrames = flat?.getAnimations()[0]?.effect.getKeyframes() ?? [];
+      check(flat && flat.querySelector('iframe').contentWindow.scrollX === target && getComputedStyle(flat).transform === 'none' &&
+        flatFrames[0]?.zIndex === '3' && flatFrames.at(-1)?.zIndex === '6' &&
+        (() => { const xs = flatFrames.at(-1).clipPath.match(/-?[\d.]+(?=px)/g).map(Number);
+          return Math.min(...xs) === 0 && xs.includes(980) && xs.includes(360); })(),
+        `${effect} ${direction}: a flat copy of the new spread must uncover it under the sheet and cover the rested sheet`);
       const landed = await landingFade(host.querySelector('.page-motion'));
-      check(landed && getComputedStyle(landed.querySelector('.stpageflip-host')).display === 'none' &&
-        [...landed.querySelectorAll(':scope > .motion-page')].some(pane => pane.style.visibility === 'visible' &&
-          pane.querySelector('iframe').contentWindow.scrollX === target) && landed.querySelector(':scope > .stpageflip-spine'),
+      check(landed && flat.isConnected && getComputedStyle(flat).visibility === 'visible' && flat.style.clipPath === 'none' &&
+        flat.style.zIndex === '6' && landed.querySelector(':scope > .stpageflip-spine'),
         `${effect} ${direction}: the landed spread must be a flat copy under the spine`);
       await pending;
       check(!host.querySelector('.page-motion') && frame.style.visibility === '' && frame.contentWindow.scrollX === target,
@@ -396,15 +413,20 @@ try {
       const overlay = host.querySelector('.page-motion');
       const label = `${effect} ${spread ? 'spread' : 'single'} ${direction}`;
       check(overlay.dataset.fold === (spread ? 'spread' : direction > 0 ? 'single' : 'arriving'), `${label}: wrong fold plan`);
-      const animations = overlay.getAnimations({ subtree: true });
-      check(animations.length === (spread ? 7 : 8), `${label}: expected one animation per moving part (${animations.length})`);
+      // The flat copy of the destination (motion.ts revealFrames) clips on the main thread; the
+      // windows under it stay the ground truth, so lagging it only leaves the page softer a moment.
+      const flat = [...overlay.querySelectorAll(':scope > .motion-page')].find(pane => pane.getAnimations().length);
+      const animations = overlay.getAnimations({ subtree: true }).filter(animation => animation.effect.target !== flat);
+      check(animations.length === (spread ? 8 : 9), `${label}: expected one animation per moving part (${animations.length})`);
+      check(Boolean(flat) === (direction > 0 || spread) && (!flat || getComputedStyle(flat).transform === 'none'),
+        `${label}: a flat copy of the destination must lie over its window`);
       // Cuts made by animated clip-paths ran on another clock than the folded face's transform,
       // which then showed on the wrong side of the crease: only transforms and opacity move.
       check(animations.every(animation => animation.effect.getKeyframes().every(frame =>
         Object.keys(frame).every(key => ['offset', 'easing', 'composite', 'computedOffset', 'transform', 'opacity'].includes(key)))),
         `${label}: the fold may only animate transform and opacity`);
       const arriving = !spread && direction < 0;
-      check(overlay.querySelectorAll('.motion-page iframe').length === (spread || arriving ? 3 : 2) &&
+      check(overlay.querySelectorAll('.motion-page iframe').length === (spread ? 4 : 3) &&
         (!spread || overlay.querySelector('.fold-face iframe').contentWindow.scrollX === target),
         `${label}: a spread's flap carries a copy of the facing page`);
       const window = overlay.querySelector('.fold-uncovered .fold-half');
@@ -424,7 +446,8 @@ try {
       animations.forEach(animation => animation.play());
       const landed = await landingFade(overlay);
       check(landed && !landed.querySelector('.fold-uncovered, .fold-cell') &&
-        (arriving || landed.querySelector(':scope > .fold-page iframe').contentWindow.scrollX === target),
+        (arriving || [...landed.querySelectorAll(':scope > .motion-page')].some(pane => getComputedStyle(pane).zIndex === '5' &&
+          pane.querySelector('iframe').contentWindow.scrollX === target)),
         `${label}: the landed page must be a flat copy, without the turning windows`);
       await pending;
       check(!host.querySelector('.page-motion') && frame.style.visibility === '' && frame.contentWindow.scrollX === target,

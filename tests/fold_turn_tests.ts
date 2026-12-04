@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { foldFrames, foldSamples, SEAM } from '../web/fold-turn.ts';
-import { settle } from '../web/motion.ts';
+import { restIndex, revealFrames, settle } from '../web/motion.ts';
 
 type Point = { x: number; y: number };
 /** Shoelace area of a polygon. */
@@ -124,4 +124,22 @@ test('a StPageFlip turn keeps its pace and then slows to rest on the page', () =
   assert.ok(steps.every(step => step >= 0 && step <= 2));
   assert.ok(steps.slice(0, 300).every(step => step === 1));
   assert.ok(steps.slice(-20).reduce((sum, step) => sum + step, 0) <= 3);
+});
+
+test('a turn counts as at rest only once every later sample is within half a device pixel of the last', () => {
+  const square = (x: number) => [{ x, y: 0 }, { x: x + 10, y: 0 }, { x: x + 10, y: 10 }, { x, y: 10 }];
+  // The sheet eases in: 40, 10, 2, 0.3, 0.1, 0 CSS px from its landing place.
+  const samples = [40, 10, 2, .3, .1, 0].map(gap => [{ outline: square(gap), style: '' }]);
+  assert.equal(restIndex(samples, .5 / 1.5), 3);
+  // A part that cannot be measured (a hard page turning in 3D) must keep its style exactly.
+  assert.equal(restIndex([0, 0, 0].map((_, index) => [{ outline: null as Point[] | null, style: index ? 'flat' : 'turned' }]), 1), 1);
+});
+
+test('the flat copy uncovers what the turn has, then rises above the rested sheet in one step', () => {
+  const frames = revealFrames([null, [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 5, y: 9 }], [{ x: 0, y: 0 }, { x: 9, y: 0 }, { x: 9, y: 9 }]],
+    2, { width: 10, height: 9 }, 3, 6);
+  assert.deepEqual(frames.map(frame => [frame.offset, frame.zIndex]), [[0, '3'], [.5, '3'], [1, '3'], [1, '6']]);
+  // Every polygon has the same number of vertices, so neighbouring ones interpolate.
+  assert.equal(new Set(frames.map(frame => String(frame.clipPath).split(',').length)).size, 1);
+  assert.match(String(frames.at(-1)!.clipPath), /^polygon\(0\.000px 0\.000px, 10\.000px 0\.000px, 10\.000px 9\.000px, 0\.000px 9\.000px\)$/);
 });

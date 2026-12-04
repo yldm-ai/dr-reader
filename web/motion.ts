@@ -15,13 +15,14 @@ type Pool = { doc: Document | null; panes: HTMLDivElement[] };
 /**
  * How many copies of the chapter a transition places besides the one covering the live page: each
  * StPageFlip page has its own (a spread four; a single soft page three, a hard one two), a fold its
- * uncovered page and either the facing page's face or, turning back, the arriving page.
+ * uncovered page, a spread's facing page's face, and the flat copy of the destination or, turning
+ * back on a single page, the arriving page.
  */
 export function poolSize(effect: string, spread: boolean): number {
-  // StPageFlip turns also lay one more copy flat over the landed pages (see turnPage).
+  // StPageFlip turns also lay one more copy flat over the pages (see turnPage).
   if (effect === 'turn') return spread ? 5 : 4;
   if (effect === 'turn-hard') return spread ? 5 : 3;
-  if (effect === 'turn-fold' || effect === 'turn-fold-edge') return 2;
+  if (effect === 'turn-fold' || effect === 'turn-fold-edge') return spread ? 3 : 2;
   return effect === 'none' ? 0 : 1;
 }
 
@@ -70,6 +71,97 @@ export function settle<T>(frames: T[], time: number): { frames: T[]; time: numbe
 
 /** Milliseconds over which a landed page turn fades into the live page (see turnPage). */
 const LANDING_FADE = 160;
+
+type Point = { x: number; y: number };
+
+/** CSS pixels a sheet may still have to travel and count as at rest: half a device pixel. */
+const restTolerance = () => .5 / (globalThis.devicePixelRatio || 1);
+
+/** Farthest any vertex of a lies from the nearest vertex of b, and the other way round. */
+function outlineDistance(a: Point[], b: Point[]): number {
+  const near = (from: Point[], to: Point[]) =>
+    Math.max(...from.map(p => Math.min(...to.map(q => Math.hypot(p.x - q.x, p.y - q.y)))));
+  return Math.max(near(a, b), near(b, a));
+}
+
+/** One moving part in one sample: its outline when it can be measured, and its style otherwise. */
+export type Part = { outline: Point[] | null; style: string };
+
+/**
+ * The first sample from which every later one stays within the rest tolerance of the last: the
+ * sheet has visibly stopped. Parts without an outline (hidden, or turning in 3D) must keep their
+ * style exactly.
+ */
+export function restIndex(samples: Part[][], tolerance = restTolerance()): number {
+  const last = samples.at(-1)!;
+  let index = samples.length - 1;
+  while (index > 0 && samples[index - 1].length === last.length && samples[index - 1].every((part, at) => {
+    const final = last[at];
+    return part.outline && final.outline ? outlineDistance(part.outline, final.outline) <= tolerance : part.style === final.style;
+  })) index--;
+  return index;
+}
+
+/** A clip-path polygon; padded to `count` vertices (by repeating the last) so polygons interpolate. */
+function polygon(points: Point[], count = points.length): string {
+  const padded = points.length ? [...points] : [{ x: 0, y: 0 }];
+  while (padded.length < count) padded.push(padded.at(-1)!);
+  return `polygon(${padded.map(p => `${p.x.toFixed(3)}px ${p.y.toFixed(3)}px`).join(', ')})`;
+}
+
+/**
+ * Keyframes for the flat copy of the destination (see turnPage and foldPage). Moving pages are seen
+ * through windows turned with the fold: Chromium can only clip along a slanting line by drawing the
+ * window into an intermediate surface and turning it back, so the text in it is resampled twice and
+ * blurred, then jumped to sharp when the live page returned. The copy is never transformed. Until
+ * the sheet rests it shows, between the windowed destination and the sheet above, the part of the
+ * destination the turn has uncovered (`reveal`); from the sample at rest (`rest`) it shows the whole
+ * page above the sheet (`over`), which then only differs from it in sharpness.
+ *
+ * The clip is animated on the main thread. A busy main thread can only leave it behind the windows
+ * the compositor moves, never ahead of them: the copy then uncovers less and the windowed page under
+ * it shows the rest, so it can make the page blurrier for a moment but never show the wrong page.
+ */
+export function revealFrames(reveal: (Point[] | null)[], rest: number, box: { width: number; height: number },
+  below: number, over: number): Keyframe[] {
+  const whole = [{ x: 0, y: 0 }, { x: box.width, y: 0 }, { x: box.width, y: box.height }, { x: 0, y: box.height }];
+  const shapes = reveal.map((shape, index) => index >= rest ? whole : shape ?? []);
+  const count = Math.max(4, ...shapes.map(shape => shape.length));
+  const offset = (index: number) => reveal.length > 1 ? index / (reveal.length - 1) : 0;
+  const frames: Keyframe[] = [];
+  shapes.forEach((shape, index) => {
+    // Rising above the sheet is a step: z-index would otherwise interpolate through it.
+    if (index === rest && index > 0)
+      frames.push({ offset: offset(index), clipPath: polygon(shapes[index - 1], count), zIndex: String(below) });
+    frames.push({ offset: offset(index), clipPath: polygon(shape, count), zIndex: String(index >= rest ? over : below) });
+  });
+  return frames;
+}
+
+/**
+ * An StPageFlip item's visible outline in its block's coordinates: its clip polygon (or its box)
+ * carried by its transform; null when it is not drawn or turns in 3D (a hard page), where only an
+ * unchanged style counts as at rest.
+ */
+function itemOutline(item: HTMLElement): Point[] | null {
+  const style = item.style;
+  if (style.display === 'none') return null;
+  const width = parseFloat(style.width) || item.offsetWidth, height = parseFloat(style.height) || item.offsetHeight;
+  const body = /^polygon\((.*)\)$/.exec(style.clipPath.trim())?.[1];
+  const points = body ? body.split(',').map(pair => {
+    const [x, y] = pair.trim().split(/\s+/).map(value => parseFloat(value));
+    return { x, y };
+  }) : [{ x: 0, y: 0 }, { x: width, y: 0 }, { x: width, y: height }, { x: 0, y: height }];
+  if (points.some(point => !Number.isFinite(point.x) || !Number.isFinite(point.y))) return null;
+  const [ox = 0, oy = 0] = (style.transformOrigin || '0 0').split(/\s+/).map(value => parseFloat(value) || 0);
+  const matrix = new DOMMatrix().translate(ox, oy).multiply(new DOMMatrix(style.transform || 'none')).translate(-ox, -oy);
+  if (!matrix.is2D) return null;
+  const left = parseFloat(style.left) || 0, top = parseFloat(style.top) || 0;
+  return points.map(point => {
+    const moved = matrix.transformPoint(new DOMPoint(point.x, point.y));
+    return { x: moved.x + left, y: moved.y + top };
+  });
+}
 
 /** Two read-only EPUB snapshots; the live document commits exactly once underneath. */
 export class ReaderMotion {
@@ -368,13 +460,17 @@ export class ReaderMotion {
     const render = flip.getRender();
     let landingShadowOpacity = 1;
     // A soft spread lands a fraction of a pixel short of the spine (see startAnimation): the page
-    // being turned still stood there as a hairline through the hold and the landing fade, a white
-    // line down the middle when that page was an illustration on a dark theme. It fades out as the
-    // sheet comes down, when all that is left of it is that sliver.
-    let frontOpacity = 1;
-    const front = forward ? 1 : 2;
-    // The spine copy that covered the old snapshot; it moves into the engine at the reveal.
+    // being turned still stood there as a hairline, a white line down the middle when that page was
+    // an illustration on a dark theme. The flat copy of the destination covers it from the moment the
+    // sheet rests (see reveal). It used to fade out instead, and its opacity animation took that page
+    // off ClearType for the whole turn: the page on show thinned as soon as a turn started.
+    // The spine copy that covered the old snapshot stays above the engine (change gives it z-index 6),
+    // as the live spine is above the page, and above the flat copy that ends the turn.
     const spine = overlay.querySelector<HTMLElement>(':scope > .stpageflip-spine');
+    // Each sample the engine records for the compositor (see startAnimation): every page's outline,
+    // to find when the sheet rests, and the part of the destination the turn has uncovered.
+    let recording: { parts: Part[]; reveal: Point[] | null }[] | null = null;
+    const bottomZ = String(flip.getSettings().startZIndex + 3);
     // The engine records each frame's styles for the compositor; the spine fade is one of them.
     if (spine) render.track(spine);
     // StPageFlip positions pages and shadows with 3D transforms even when nothing
@@ -399,10 +495,6 @@ export class ReaderMotion {
         // A hidden backface also forces a layer; a page facing forward does not need it.
         item.style.backfaceVisibility = 'visible';
       }
-      if (spread && density === 'soft') {
-        const sheet = host.querySelectorAll<HTMLElement>('.stf__item')[front];
-        if (sheet) sheet.style.opacity = String(frontOpacity);
-      }
       // Shadows only ever mirror (rotateY 180deg) around their own edge.
       for (const shadow of host.querySelectorAll<HTMLElement>(
         '.stf__outerShadow, .stf__innerShadow, .stf__hardShadow, .stf__hardInnerShadow')) {
@@ -410,7 +502,41 @@ export class ReaderMotion {
         shadow.style.transform = shadow.style.transform
           .replace(/translate3d\((\S+), (\S+), 0px\)/, 'translate($1, $2)').replace('rotateY(180deg)', 'scaleX(-1)');
       }
+      if (recording) {
+        const items = [...host.querySelectorAll<HTMLElement>('.stf__item')];
+        // The page the turn uncovers (StPageFlip's bottom page) lies flat; the flat copy may stand in
+        // for it only where it shows the destination. An uncurl uncovers the page being left.
+        const bottom = items.find(item => item.style.zIndex === bottomZ && item.style.display !== 'none');
+        const uncovers = bottom && sources[pages.indexOf(bottom as HTMLDivElement)] === live;
+        recording.push({
+          parts: items.map(item => ({ outline: itemOutline(item),
+            style: `${item.style.display}|${item.style.transform}|${item.style.clipPath}` })),
+          reveal: uncovers ? itemOutline(bottom) : null,
+        });
+      }
     };
+    // The flat copy of the destination (see revealFrames), placed among the engine's pages: in its
+    // block, just above the bottom page (same z-index, later in the block) and below the sheet.
+    const block = host.querySelector<HTMLElement>('.stf__block');
+    let revealing: Animation | null = null;
+    const reveal = (samples: NonNullable<typeof recording>, total: number) => {
+      if (!block || !('moveBefore' in Element.prototype)) return;
+      try { block.moveBefore(landing, null); } catch { return; }
+      // Laid exactly over the live page, whatever box the pages are positioned in.
+      landing.style.left = landing.style.top = '0';
+      landing.style.width = `${overlay.clientWidth}px`; landing.style.height = `${overlay.clientHeight}px`;
+      landing.style.right = landing.style.bottom = 'auto';
+      const at = landing.getBoundingClientRect(), origin = overlay.getBoundingClientRect();
+      const dx = at.left - origin.left - overlay.clientLeft, dy = at.top - origin.top - overlay.clientTop;
+      landing.style.left = `${-dx}px`; landing.style.top = `${-dy}px`;
+      const shapes = samples.map(sample => sample.reveal?.map(point => ({ x: point.x + dx, y: point.y + dy })) ?? null);
+      revealing = landing.animate(revealFrames(shapes, restIndex(samples.map(sample => sample.parts)),
+        { width: overlay.clientWidth, height: overlay.clientHeight }, Number(bottomZ), 6),
+      { duration: total, easing: 'linear', fill: 'both' });
+      landing.style.visibility = 'visible';
+    };
+    const dispose = transaction.disposeFlip;
+    transaction.disposeFlip = () => { revealing?.cancel(); dispose?.(); };
     const startAnimation = render.startAnimation.bind(render);
     let first: (() => void) | undefined;
     render.startAnimation = (frames, time, done) => {
@@ -430,7 +556,6 @@ export class ReaderMotion {
             // The inner gradient has fixed opacity stops even when the library's
             // shadow strength reaches zero. Fade the whole shadow before cleanup.
             landingShadowOpacity = Math.min(1, (1 - t) / .1);
-            frontOpacity = Math.min(1, (1 - t) / .05);
             // The soft flap slides over the spine instead of hinging on it. The crease
             // fades as the flap's free corner (x, relative to the spine) closes in, stays
             // hidden under it, and returns as the sheet settles, so it never pops.
@@ -466,12 +591,18 @@ export class ReaderMotion {
       ({ frames, time } = settle(frames, time));
       first = frames[0];
       const hold = Math.ceil(frames.length * 34 / Math.max(time, 1));
-      // The moved pages keep their layers while the landing pose is held. Leaving them there
-      // switched their text from grayscale to ClearType in a single frame, a visible jump in
-      // stroke weight on a page that had just come to rest; the landing fade below eases it.
-      const pose = frames.at(-1)!;
-      startAnimation([...frames.slice(0, -1), pose, ...Array(hold).fill(pose)],
-        time * (frames.length + hold) / frames.length, done);
+      // The flat copy covers the held pose (see reveal), so it is no longer seen through the layers.
+      const pose = frames.at(-1)!, total = time * (frames.length + hold) / frames.length;
+      // The engine draws every sample it plays in this call (Render.playOnCompositor), in order.
+      recording = [];
+      try {
+        startAnimation([...frames.slice(0, -1), pose, ...Array(hold).fill(pose)], total, done);
+      } finally {
+        const samples = recording;
+        recording = null;
+        // Only a compositor playback runs on the same timeline as the copy's animation.
+        if (render.getAnimations().length && samples.length > 1) reveal(samples, total);
+      }
     };
     await new Promise(resolve => requestAnimationFrame(resolve));
     if (signal.aborted) throw aborted();
@@ -499,17 +630,23 @@ export class ReaderMotion {
       // The resting spread of an uncurl is the previous page. Pose the fully turned
       // first frame now so the paint that reveals the engine still shows the old page.
       if (unturn) { first?.(); render.drawFrame(); }
-      // Same paint as the reveal: the spine stays on top of the engine's pages and shadows.
-      if (spine) host.querySelector('.stf__block')?.append(spine);
       oldPage.remove();
       if (signal.aborted) onAbort();
     });
-    // The landed pages still sit in the engine's layers at fractional offsets, resampled and a little
-    // soft, and the landing fade blurred that into the sharp live page. A flat copy of the destination
-    // takes their place, with the spine copy above it as the live spine is above the page.
-    if (spine) { overlay.append(spine); spine.style.zIndex = '6'; }
-    landing.style.visibility = 'visible';
-    host.style.display = 'none';
+    // The landed pages still sit in the engine's layers, resampled and soft. The flat copy of the
+    // destination already covers them from the sheet's rest (see reveal); without a compositor
+    // playback it takes their place now. The spine copy stays above it, as the live spine is above
+    // the page.
+    // Set by reveal, inside the engine's call; the compiler cannot see that.
+    const revealed = revealing as Animation | null;
+    if (revealed) {
+      revealed.cancel();
+      landing.style.clipPath = 'none';
+      landing.style.zIndex = '6';
+    } else {
+      landing.style.visibility = 'visible';
+      host.style.display = 'none';
+    }
     this.land(transaction);
   }
 
@@ -571,14 +708,11 @@ export class ReaderMotion {
       element.style.opacity = '0';
       return element;
     };
-    // The uncovered page, kept to the cell, with the shadow the standing fold throws on it.
+    // The uncovered page, kept to the cell.
     const uncoveredCell = box('fold-uncovered');
     const uncovered = window(uncoveredCell);
     const page = layer('fold-page', uncovered.plane);
     page.style.left = `${-plan.left}px`; page.style.width = `${width}px`; page.style.height = `${height}px`;
-    const shadow = layer('fold-band fold-shadow', uncovered.half);
-    shadow.style.width = `${plan.castSpan}px`; shadow.style.height = `${plan.reach}px`;
-    shadow.style.backgroundImage = plan.castGradient;
     // The folded face, carried over the crease by a translate and a rotate.
     const cell = box('fold-cell');
     const folded = window(cell);
@@ -601,12 +735,25 @@ export class ReaderMotion {
     roll.style.width = `${plan.rollSpan}px`; roll.style.height = `${plan.reach}px`;
     roll.style.backgroundImage = plan.rollGradient;
     // Arriving, the sheet at the bottom is the new page, under the old one until the turn starts.
+    // Otherwise the uncovered page is the destination, and a flat copy of it (see revealFrames) lies
+    // over its window, where the turn has uncovered it, so it stays sharp; from the sheet's rest it
+    // lies over the folded face too (z-index 5), below the spine.
     const loads = await Promise.all([this.place(transaction, underSource, page, signal),
-      face && this.place(transaction, live, face, signal), plan.arriving ? this.place(transaction, live, overlay, signal, false) : null]);
+      face && this.place(transaction, live, face, signal), this.place(transaction, live, overlay, signal, false)]);
     if (signal.aborted) throw aborted();
-    const sheet = loads[2];
+    const [, , copy] = loads;
+    const sheet = plan.arriving ? copy : null, flat = plan.arriving ? null : copy;
     if (sheet) { sheet.style.zIndex = '1'; sheet.style.visibility = 'hidden'; }
     oldPage.style.zIndex = '1';
+    // The shadow the standing fold throws on the uncovered page, in a window turned like the
+    // uncovered one: above the flat copy (later, at the same z-index), so the copy does not hide it.
+    const shadowCell = box('fold-uncovered');
+    shadowCell.style.zIndex = '3';
+    const shadowHalf = layer('fold-half', shadowCell);
+    shadowHalf.style.width = shadowHalf.style.height = `${plan.reach}px`;
+    const shadow = layer('fold-band fold-shadow', shadowHalf);
+    shadow.style.width = `${plan.castSpan}px`; shadow.style.height = `${plan.reach}px`;
+    shadow.style.backgroundImage = plan.castGradient;
     // The spine copy stays above the pages, as the live spine does over the landed spread.
     overlay.querySelector<HTMLElement>(':scope > .stpageflip-spine')?.style.setProperty('z-index', '6');
     // Created in one task, the animations start on the same frame; their first keyframe is the
@@ -615,31 +762,36 @@ export class ReaderMotion {
     const options: KeyframeAnimationOptions = { duration: time, easing: 'linear', fill: 'both' };
     const animations = [
       uncovered.half.animate(plan.uncoveredHalf, options), uncovered.plane.animate(plan.uncoveredPlane, options),
+      shadowHalf.animate(plan.uncoveredHalf, options),
       shadow.animate(plan.cast, options), folded.half.animate(plan.flapHalf, options),
       folded.plane.animate(plan.flapPlane, options), flap.animate(plan.flap, options), roll.animate(plan.roll, options),
       ...lift ? [lift.animate(plan.lift, options)] : [],
     ];
+    if (flat) {
+      // Each sample's uncovered part and folded face, in overlay coordinates, find the rest.
+      const shift = (points: Point[]) => points.map(point => ({ x: point.x + plan.left, y: point.y }));
+      const placed = (sample: typeof plan.samples[number]) => sample.flap.map(({ x, y }) => {
+        const { x: px, y: py, angle } = sample.place, cos = Math.cos(angle), sin = Math.sin(angle);
+        return { x: plan.left + px + x * cos - y * sin, y: py + x * sin + y * cos };
+      });
+      const rest = restIndex(plan.samples.map(sample => [
+        { outline: shift(sample.uncovered), style: '' }, { outline: sample.flap.length ? placed(sample) : null, style: String(sample.flap.length) }]));
+      flat.style.visibility = 'visible';
+      animations.push(flat.animate(revealFrames(plan.samples.map(sample => shift(sample.uncovered)), rest,
+        { width, height }, 3, 5), options));
+    }
     for (const animation of animations) animation.updatePlaybackRate(this.speed);
     transaction.animations.push(...animations);
-    uncoveredCell.style.opacity = cell.style.opacity = '';
+    uncoveredCell.style.opacity = cell.style.opacity = shadowCell.style.opacity = '';
     // Arriving, the window now shows the old page and the new one lies under it; otherwise the old
     // page stays where it is as the sheet.
     if (sheet) { sheet.style.visibility = 'visible'; oldPage.style.visibility = 'hidden'; }
     await Promise.all(animations.map(animation => animation.finished));
     if (signal.aborted) throw aborted();
-    // Landed, the destination was still drawn through the turned windows: two rotations that cancel
-    // only to rounding, at fractional offsets, so its text was resampled and soft, and the landing
-    // fade blurred it into the sharp live page. Lay the copy that shows it flat on the page instead,
-    // moved out of its window (moveBefore keeps its document), and take the turning parts away. The
-    // uncovered copy holds the whole destination (a spread's both halves); turning back on a single
-    // page, the destination is the flat sheet already underneath.
-    if (!plan.arriving && 'moveBefore' in Element.prototype) {
-      try {
-        overlay.moveBefore(page, null);
-        page.style.left = '0'; page.style.zIndex = '5';
-      } catch { /* Left in its window: the turned copy still shows the right page. */ }
-    }
-    if (plan.arriving || page.parentElement === overlay) { uncoveredCell.remove(); cell.remove(); }
+    // Landed, the flat copy shows the whole destination over the turning parts (its animation holds
+    // its last frame); turning back on a single page, the destination is the flat sheet underneath.
+    // Take the turning parts away.
+    uncoveredCell.remove(); cell.remove(); shadowCell.remove();
     this.land(transaction);
   }
   async change(element: HTMLElement, effect: string, duration: number, direction: number, update: () => void | Promise<void>, retainPage = false,
@@ -673,10 +825,12 @@ export class ReaderMotion {
     this.active = transaction;
     let committed: Promise<void> | undefined;
     const commit = () => committed ??= Promise.resolve().then(update);
-    // A spread turn keeps the spine over the old snapshot until turnPage hands it to the pages.
+    // A spread turn keeps one spine copy above everything it shows: the old snapshot, the turning
+    // pages and the flat copy of the destination that ends the turn.
     if (spread && effect.startsWith('turn')) {
       const spine = document.createElement('div');
       spine.className = 'stpageflip-spine';
+      spine.style.zIndex = '6';
       overlay.append(spine);
     }
     try {

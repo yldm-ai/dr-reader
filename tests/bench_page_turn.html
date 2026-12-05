@@ -20,7 +20,7 @@ const book = (width, columns) => `<style>html{overflow:hidden;background:#fffaf3
  * a MutationObserver sets them, so the benchmark itself asks for no animation frames.
  */
 async function measure(motion, effect, direction, spread, width) {
-  let moving = false;
+  let moving = false, startedAt = 0;
   // ?busy=N blocks the main thread for N ms every 50 ms while the sheet moves, like the app's own
   // work during a turn (laying out the next chapter, reporting progress, garbage collection).
   const busy = Number(new URLSearchParams(location.search).get('busy') ?? 0);
@@ -28,7 +28,7 @@ async function measure(motion, effect, direction, spread, width) {
   const observer = new MutationObserver(() => {
     const state = host.querySelector('.stpageflip-host')?.dataset.state;
     if (state === 'flipping' && !moving) {
-      moving = true; performance.mark('turn-start');
+      moving = true; startedAt = performance.now(); performance.mark('turn-start');
       if (busy) blocker = setInterval(() => { const end = performance.now() + busy; while (performance.now() < end); }, 50);
     }
     if (state !== 'flipping' && moving) { moving = false; performance.mark('turn-end'); clearInterval(blocker); }
@@ -43,7 +43,7 @@ async function measure(motion, effect, direction, spread, width) {
   clearInterval(blocker);
   observer.disconnect();
   await new Promise(resolve => setTimeout(resolve, 120));
-  return total;
+  return { total, startMs: startedAt - t0 };
 }
 
 try {
@@ -58,12 +58,20 @@ try {
     host.style.width = `${width}px`;
     await load(book(width, spread ? 2 : 1));
     await frame.contentDocument.fonts.ready;
+    if (new URLSearchParams(location.search).get('warm') === '1') {
+      motion.prepare(host, 'turn', name, spread);
+      while (motion.standby?.pool.length !== (spread ? 5 : 4)) await new Promise(resolve => setTimeout(resolve, 10));
+    }
     for (const direction of [1, -1]) {
-      let totals = 0;
+      let totals = 0, starts = 0;
       longFrames.length = 0;
       const rounds = Number(new URLSearchParams(location.search).get('rounds') ?? 5);
-      for (let round = 0; round < rounds; round++) totals += await measure(motion, 'turn', direction, spread, width);
-      results[`${name}-${direction > 0 ? 'forward' : 'backward'}`] = { longFrames: longFrames.length, turnMs: Math.round(totals / rounds) };
+      for (let round = 0; round < rounds; round++) {
+        const measured = await measure(motion, 'turn', direction, spread, width);
+        totals += measured.total; starts += measured.startMs;
+      }
+      results[`${name}-${direction > 0 ? 'forward' : 'backward'}`] = { longFrames: longFrames.length,
+        startMs: Math.round(starts / rounds), turnMs: Math.round(totals / rounds) };
     }
   }
   window.benchResult = results;

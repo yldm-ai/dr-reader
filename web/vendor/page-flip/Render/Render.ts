@@ -55,6 +55,9 @@ export type Orientation = (typeof Orientation)[keyof typeof Orientation];
 
 /** dr-reader: the render loop's frame interval at 60 Hz; compositor samples are this far apart. */
 const FRAME_INTERVAL = 1000 / 60;
+type RecordedPlayback = { signature: string; samples: Map<string, string>[][]; classes: string[] };
+// Geometry/style recipes only. DOM nodes and publication contents must never enter this cache.
+const playbacks = new Map<string, RecordedPlayback>();
 /** dr-reader: properties the compositor animates, with their Web Animations keyframe names. */
 const ANIMATED = new Map([
     ['transform', 'transform'],
@@ -222,6 +225,15 @@ function cutWindows(element: HTMLElement, keyframes: Keyframe[]):
  * Class responsible for rendering the book
  */
 export abstract class Render {
+    private playbackKey = '';
+    private allowCachedPlayback = false;
+    public playbackCacheHit = false;
+
+    /** Opt-in for dr-reader's deterministic click turns, never pointer-driven engine playback. */
+    public setPlaybackCacheKey(key: string, allowCached = true): void {
+        this.playbackKey = key;
+        this.allowCachedPlayback = allowCached;
+    }
     protected readonly setting: FlipSetting;
     protected readonly app: PageFlip;
 
@@ -445,17 +457,50 @@ export abstract class Render {
         if (typeof Element.prototype.animate !== 'function' || frames.length < 2) return false;
 
         const count = Math.max(2, Math.min(frames.length, Math.round(duration / FRAME_INTERVAL) + 1));
-        const targets = (): HTMLElement[] => [
-            ...this.app.getUI().getDistElement().querySelectorAll<HTMLElement>('[style]'),
-            ...this.tracked,
-        ];
+        const targets = (): HTMLElement[] => {
+            const root = this.app.getUI().getDistElement();
+            if (!this.playbackKey) return [...root.querySelectorAll<HTMLElement>('[style]'), ...this.tracked];
+            // Stable engine identities: the inner shadow moves between page parents, while iframe
+            // children vary with pool hits. Neither DOM order nor snapshot styles identify a pose.
+            const nodes = [...root.querySelectorAll<HTMLElement>('.stf__item')];
+            for (const name of ['outerShadowClip', 'outerShadow', 'innerShadow', 'hardShadow', 'hardInnerShadow']) {
+                const shadow = root.querySelector<HTMLElement>(`.stf__${name}`);
+                if (shadow) {
+                    nodes.push(shadow);
+                    const tone = shadow.querySelector<HTMLElement>(':scope > .stf__shadowTone');
+                    if (tone) nodes.push(tone);
+                }
+            }
+            return [...nodes, ...this.tracked];
+        };
         const samples: Map<HTMLElement, Map<string, string>>[] = [];
-        for (let i = 0; i < count; i++) {
+        const key = `${this.playbackKey}|${count}|${duration}`;
+        const cached = this.playbackKey && this.allowCachedPlayback ? playbacks.get(key) : undefined;
+        const nodes = targets();
+        const signature = nodes.map(node => node.tagName + ':' + [...node.classList].find(name => name.startsWith('stf__') || name === 'stpageflip-spine')).join('|');
+        this.playbackCacheHit = !!cached && cached.signature === signature;
+        if (this.playbackCacheHit) {
+            // Advance the engine model once so its completion callback sees the same final state.
+            frames.at(-1)!();
+            this.drawFrame();
+            for (const styles of cached!.samples) samples.push(new Map(nodes.map((node, index) => [node, styles[index]])));
+            const last = samples.at(-1)!;
+            for (const [element, style] of last) element.style.cssText = [...style].map(([name, value]) => `${name}:${value}`).join(';');
+            nodes.forEach((node, index) => { node.className = cached!.classes[index]; });
+            playbacks.delete(key); playbacks.set(key, cached!);
+        } else for (let i = 0; i < count; i++) {
             frames[Math.round((i / (count - 1)) * (frames.length - 1))]();
             this.drawFrame();
             const sample = new Map<HTMLElement, Map<string, string>>();
             for (const element of targets()) sample.set(element, readStyle(element));
             samples.push(sample);
+        }
+
+        if (this.playbackKey && !this.playbackCacheHit) {
+            // Store in stable identity order, independently of shadow reparenting during drawing.
+            playbacks.set(key, { signature, classes: nodes.map(node => node.className),
+                samples: samples.map(sample => nodes.map(node => sample.get(node) ?? new Map())) });
+            if (playbacks.size > 24) playbacks.delete(playbacks.keys().next().value!);
         }
 
         const tracks: { element: HTMLElement; keyframes: Keyframe[]; hidden?: string }[] = [];

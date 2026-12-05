@@ -154,11 +154,13 @@ test('forward at chapter end and backward at chapter start navigate chapters', a
   value.load = async (...args: unknown[]) => { loads.push(args); };
   value.page = 7;
   await value.wheel(wheel(120));
-  assert.deepEqual(loads[0], [1, 0, '', '', '', 1, 'top']);
+  assert.deepEqual(loads[0].slice(0, 7), [1, 0, '', '', '', 1, 'top']);
+  assert.equal(typeof loads[0][7], 'number', 'chapter transitions carry the original input time');
   value.page = 0;
   value.chapter = 1;
   await value.wheel(wheel(-120, { clientY: 500 }));
-  assert.deepEqual(loads[1], [0, 1, '', '', '', -1, 'bottom']);
+  assert.deepEqual(loads[1].slice(0, 7), [0, 1, '', '', '', -1, 'bottom']);
+  assert.ok(Number(loads[1][7]) >= Number(loads[0][7]));
 });
 
 

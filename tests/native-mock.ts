@@ -20,6 +20,11 @@ if (new URL(import.meta.url).searchParams.has('touchpad')) {
   fixture.settings.reading.animation = 'turn';
   fixture.settings.reading.turnDuration = 500;
 }
+if (new URL(import.meta.url).searchParams.has('fold')) {
+  fixture.settings.application.animations = true;
+  fixture.settings.reading.animation = 'turn-fold';
+  fixture.settings.reading.turnDuration = 400;
+}
 if (new URL(import.meta.url).searchParams.has('menus')) {
   fixture.books[0].title = '一部书名非常长的原创测试图书，用来验证右键菜单不会闪现书名浮窗';
   fixture.shelves = [{ id: 'literature', name: '文学', bookIds: [] }, { id: 'history', name: '历史与人文', bookIds: ['fixture'] }];

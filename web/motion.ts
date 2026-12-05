@@ -1,5 +1,7 @@
 import { copyHighlights } from './highlight-copy.ts';
 import { PAGE_EASING, PageStrip } from './page-strip.ts';
+import { MotionTiming } from './motion-performance.ts';
+import { planFold } from './fold-planner.ts';
 
 /** A loaded copy of the page on show, kept so the next transition can cover the live page at once. */
 type Standby = {
@@ -7,6 +9,7 @@ type Standby = {
   overlay: HTMLDivElement; controller: AbortController; pane: HTMLDivElement | null;
   /** Further loaded copies of the chapter for the turn to place where it needs them (see place). */
   pool: HTMLDivElement[];
+  filling?: boolean;
 };
 
 /** Ready copies of the chapter a transition places instead of loading (see place). */
@@ -39,6 +42,9 @@ type Transition = {
   cleaned: boolean;
   disposeFlip?: () => void;
   pool?: Pool;
+  revision: number;
+  key: string;
+  timing: MotionTiming;
 };
 
 /** Distance (CSS px) over which the spread spine fades as a soft flap's corner reaches it. */
@@ -176,6 +182,9 @@ export class ReaderMotion {
   private motionKey = '';
   private surface: HTMLElement | null = null;
   private poolSize = 0;
+  private readonly origins = new WeakMap<Document, Document>();
+  private readonly paneDocuments = new WeakMap<HTMLDivElement, Document>();
+  private readonly poses = new Map<string, { parts: Part[]; reveal: Point[] | null }[]>();
 
   /** Wheel input keeps every page transition, speeding up when more turns are waiting. */
   setSpeed(speed: number) {
@@ -193,11 +202,20 @@ export class ReaderMotion {
    * Called once the live chapter's layout has settled. Slides and covers keep loaded copies of
    * it so in-chapter turns start immediately; `key` changes with chapter, layout or highlights.
    */
-  prepare(element: HTMLElement, effect: string, key: string, spread = false) {
+  prepare(element: HTMLElement, effect: string, key: string, spread = false, duration = 800) {
     const frame = element.querySelector<HTMLIFrameElement>('#book-frame');
     const size = poolSize(effect, spread);
+    const changed = key !== this.motionKey || size !== this.poolSize;
     if (key !== this.motionKey || size !== this.poolSize || effect === 'none' || !this.allowed) this.dropStandby();
     this.motionKey = key; this.surface = element; this.poolSize = size;
+    if (changed && frame && this.allowed && (effect === 'turn-fold' || effect === 'turn-fold-edge')) {
+      const width = frame.clientWidth / (spread ? 2 : 1), height = frame.clientHeight;
+      void idle().then(() => {
+        if (key !== this.motionKey || !this.allowed || !frame.isConnected) return;
+        for (const forward of [true, false]) for (const corner of ['top', 'bottom'] as const)
+          void planFold({ width, height, spread, forward, corner, edge: effect === 'turn-fold-edge', duration }).frames;
+      });
+    }
     // In-chapter slides and covers keep their own loaded copies (the strip below).
     if (frame && this.allowed && effect !== 'none' && effect !== 'slide' && effect !== 'cover') this.scheduleStandby();
     if (!frame || !this.allowed || (effect !== 'slide' && effect !== 'cover')) { this.strip.invalidate(); return; }
@@ -209,10 +227,40 @@ export class ReaderMotion {
     if (transaction.cleaned) return;
     transaction.cleaned = true;
     for (const animation of transaction.animations) animation.cancel();
+    // Preserve connected iframe documents BEFORE the engine removes its page shells.
+    this.recycle(transaction);
     transaction.disposeFlip?.();
     transaction.overlay.remove();
     transaction.frame.style.visibility = transaction.visibility;
     if (this.active === transaction) this.active = null;
+  }
+
+  private recycle(transaction: Transition): void {
+    const doc = transaction.frame.contentDocument;
+    if (!('moveBefore' in Element.prototype) || !this.allowed || !this.poolSize || !doc ||
+      transaction.key !== this.motionKey || transaction.revision !== this.revision ||
+      !transaction.frame.isConnected || !this.surface || this.standby) return;
+    const overlay = document.createElement('div');
+    overlay.className = 'page-motion-standby'; overlay.setAttribute('aria-hidden', 'true');
+    overlay.style.opacity = '0';
+    this.surface.append(overlay);
+    const recovered: HTMLDivElement[] = [];
+    for (const pane of transaction.overlay.querySelectorAll<HTMLDivElement>('.motion-page')) {
+      if (recovered.length >= this.poolSize + 1 || this.paneDocuments.get(pane) !== doc) continue;
+      try {
+        overlay.moveBefore(pane, null);
+        pane.style.cssText = 'visibility: hidden';
+        pane.querySelector('iframe')!.style.cssText = '';
+        recovered.push(pane);
+      } catch { /* Older WebView2 builds use the existing snapshot fallback. */ }
+    }
+    if (!recovered.length) { overlay.remove(); return; }
+    const view = transaction.frame.contentWindow!;
+    const pane = recovered.shift()!;
+    pane.querySelector('iframe')!.contentWindow!.scrollTo(view.scrollX, view.scrollY);
+    pane.style.visibility = 'visible';
+    this.standby = { key: this.motionKey, revision: this.revision, doc, x: view.scrollX, y: view.scrollY,
+      overlay, controller: new AbortController(), pane, pool: recovered };
   }
   /**
    * Every transition first covers the live page with a copy of it, and loading that copy (the whole
@@ -230,8 +278,10 @@ export class ReaderMotion {
     const view = frame.contentWindow, doc = frame.contentDocument;
     if (!view || !doc?.body) return;
     const current = this.standby;
-    if (current && current.key === this.motionKey && current.revision === this.revision && current.doc === doc &&
-      current.x === view.scrollX && current.y === view.scrollY) return;
+    if (current && current.key === this.motionKey && current.revision === this.revision && current.doc === doc) {
+      this.fillStandby(current, frame);
+      return;
+    }
     this.dropStandby();
     const overlay = document.createElement('div');
     overlay.className = 'page-motion-standby'; overlay.setAttribute('aria-hidden', 'true');
@@ -241,25 +291,36 @@ export class ReaderMotion {
     const standby: Standby = { key: this.motionKey, revision: this.revision, doc, x: view.scrollX, y: view.scrollY,
       overlay, controller: new AbortController(), pane: null, pool: [] };
     this.standby = standby;
+    this.fillStandby(standby, frame);
+  }
+
+  private fillStandby(standby: Standby, frame: HTMLIFrameElement): void {
+    if (standby.filling) return;
+    standby.filling = true;
     const signal = standby.controller.signal, size = this.poolSize;
     // The covering copy first; the rest one at a time when the reader is idle. A turn takes whatever
     // is ready and loads the remainder itself.
     void (async () => {
-      standby.pane = await this.snapshot(frame, overlay, signal);
-      for (let index = 0; index < size && this.standby === standby; index++) {
+      if (!standby.pane) standby.pane = await this.snapshot(frame, standby.overlay, signal);
+      while (standby.pool.length < size && this.standby === standby) {
         await idle();
         if (this.standby !== standby) return;
-        const pane = await this.snapshot(frame, overlay, signal, false);
+        const pane = await this.snapshot(frame, standby.overlay, signal, false);
         standby.pool.push(pane);
       }
-    })().catch(() => { if (this.standby === standby) this.dropStandby(); });
+    })().catch(() => { if (this.standby === standby) this.dropStandby(); })
+      .finally(() => { standby.filling = false; });
   }
   /** The ready copy, if it still shows exactly what the live frame does; it then belongs to the caller. */
   private takeStandby(frame: HTMLIFrameElement): Standby | null {
     const standby = this.standby, view = frame.contentWindow;
     const fresh = standby?.pane && view && standby.key === this.motionKey && standby.revision === this.revision &&
-      standby.doc === frame.contentDocument && standby.x === view.scrollX && standby.y === view.scrollY;
+      standby.doc === frame.contentDocument;
     if (!fresh) { this.dropStandby(); return null; }
+    // Stop only pending background loads; already loaded frames keep their documents.
+    standby.controller.abort();
+    standby.pane!.querySelector('iframe')!.contentWindow!.scrollTo(view!.scrollX, view!.scrollY);
+    standby.x = view!.scrollX; standby.y = view!.scrollY;
     this.standby = null;
     return standby;
   }
@@ -292,9 +353,11 @@ export class ReaderMotion {
         // under the turning sheet until it landed.
         pane.querySelector('iframe')!.contentWindow!.scrollTo(from!.scrollX, from!.scrollY);
         parent.moveBefore(pane, null);
+        transaction.timing.record.poolHits++;
         return pane;
       } catch { pane.remove(); }
     }
+    transaction.timing.record.snapshots++;
     return this.snapshot(source, parent, signal, shown);
   }
   cancel() {
@@ -322,8 +385,11 @@ export class ReaderMotion {
         if (settled) return;
         settled = true; clearTimeout(timer); signal.removeEventListener('abort', abort);
         frame.onload = null; frame.onerror = null;
-        if (error) reject(error);
-        else { if (shown) pane.style.visibility = 'visible'; resolve(pane); }
+        if (error) { pane.remove(); reject(error); }
+        else {
+          this.paneDocuments.set(pane, this.origins.get(doc) ?? doc);
+          if (shown) pane.style.visibility = 'visible'; resolve(pane);
+        }
       };
       const abort = () => finish(new DOMException('Animation canceled', 'AbortError'));
       const timer = setTimeout(() => finish(new DOMException('Page snapshot timed out', 'SnapshotError')), 1800);
@@ -332,6 +398,7 @@ export class ReaderMotion {
       frame.onload = async () => {
         const target = frame.contentDocument;
         if (!target) return finish(new DOMException('Page snapshot failed', 'SnapshotError'));
+        this.origins.set(target, this.origins.get(doc) ?? doc);
         try {
           await target.fonts.ready;
           if (signal.aborted) return abort();
@@ -414,6 +481,7 @@ export class ReaderMotion {
     // The destination as it will look landed, laid flat over the engine and shown when it lands.
     const [landing, ...panes] = await Promise.all([this.place(transaction, live, overlay, signal, false),
       ...pages.map((page, index) => this.place(transaction, sources[index], page, signal))]);
+    transaction.timing.stage('snapshotsReady');
     landing.style.visibility = 'hidden'; landing.style.zIndex = '2';
     if (signal.aborted) throw aborted();
     // Each half of a spread shows the whole spread snapshot, cropped by its half-width shell.
@@ -593,6 +661,11 @@ export class ReaderMotion {
       const hold = Math.ceil(frames.length * 34 / Math.max(time, 1));
       // The flat copy covers the held pose (see reveal), so it is no longer seen through the layers.
       const pose = frames.at(-1)!, total = time * (frames.length + hold) / frames.length;
+      // Geometry only: no chapter contents, theme or DOM references are cached. Duration is part
+      // of the key because it determines the original engine's exact sample count and pace.
+      const cacheKey = JSON.stringify([width, overlay.clientHeight, effect, forward, corner, spread,
+        devicePixelRatio, total, frames.length, hold]);
+      render.setPlaybackCacheKey(cacheKey, this.poses.has(cacheKey));
       // The engine draws every sample it plays in this call (Render.playOnCompositor), in order.
       recording = [];
       try {
@@ -600,8 +673,16 @@ export class ReaderMotion {
       } finally {
         const samples = recording;
         recording = null;
+        const cached = render.playbackCacheHit ? this.poses.get(cacheKey) : undefined;
+        if (!render.playbackCacheHit && render.getAnimations().length) {
+          this.poses.set(cacheKey, samples);
+          if (this.poses.size > 24) this.poses.delete(this.poses.keys().next().value!);
+        }
+        transaction.timing.record.keyframesCached = render.playbackCacheHit;
+        transaction.timing.stage('keyframesReady');
         // Only a compositor playback runs on the same timeline as the copy's animation.
-        if (render.getAnimations().length && samples.length > 1) reveal(samples, total);
+        const showing = cached ?? samples;
+        if (render.getAnimations().length && showing.length > 1) reveal(showing, total);
       }
     };
     await new Promise(resolve => requestAnimationFrame(resolve));
@@ -627,10 +708,12 @@ export class ReaderMotion {
         finish();
       });
       if (ahead) flip.flipNext(corner); else flip.flipPrev(corner);
+      transaction.timing.stage('animationScheduled');
+      requestAnimationFrame(() => { if (!signal.aborted) transaction.timing.stage('firstAnimationFrame'); });
       // The resting spread of an uncurl is the previous page. Pose the fully turned
       // first frame now so the paint that reveals the engine still shows the old page.
       if (unturn) { first?.(); render.drawFrame(); }
-      oldPage.remove();
+      oldPage.style.visibility = 'hidden'; oldPage.style.display = 'none';
       if (signal.aborted) onAbort();
     });
     // The landed pages still sit in the engine's layers, resampled and soft. The flat copy of the
@@ -656,6 +739,7 @@ export class ReaderMotion {
    * sheet out over it, so the text eases into ClearType instead of jumping in stroke weight.
    */
   private land(transaction: Transition) {
+    transaction.timing.stage('landed');
     transaction.frame.style.visibility = transaction.visibility;
     const fade = transaction.overlay.animate([{ opacity: 1 }, { opacity: 0 }], { duration: LANDING_FADE, easing: 'ease-out', fill: 'forwards' });
     fade.updatePlaybackRate(this.speed);
@@ -678,13 +762,16 @@ export class ReaderMotion {
     const { overlay, controller, frame: live } = transaction;
     const signal = controller.signal;
     const aborted = () => new DOMException('Page turn canceled', 'AbortError');
-    const { foldFrames } = await import('./fold-turn.ts');
     const forward = direction > 0;
     const width = overlay.clientWidth, height = overlay.clientHeight, pageWidth = spread ? width / 2 : width;
     // turnPage receives the duration at the current wheel speed. The keyframes run at speed 1 and the
     // playback rate carries the speed, so a later setSpeed retimes them like the other animations.
     const time = duration * this.speed;
-    const plan = foldFrames({ width: pageWidth, height, spread, forward, corner, edge, duration: time });
+    const planned = planFold({ width: pageWidth, height, spread, forward, corner, edge, duration: time });
+    const plan = await planned.frames;
+    if (signal.aborted) throw aborted();
+    transaction.timing.record.keyframesCached = planned.cached;
+    transaction.timing.stage('keyframesReady');
     overlay.dataset.fold = spread ? 'spread' : plan.arriving ? 'arriving' : 'single';
     // Single backwards the arriving page is the sheet and the page on show is the one uncovered.
     // The live frame already shows the new page; the old one survives only in its snapshot.
@@ -740,6 +827,7 @@ export class ReaderMotion {
     // lies over the folded face too (z-index 5), below the spine.
     const loads = await Promise.all([this.place(transaction, underSource, page, signal),
       face && this.place(transaction, live, face, signal), this.place(transaction, live, overlay, signal, false)]);
+    transaction.timing.stage('snapshotsReady');
     if (signal.aborted) throw aborted();
     const [, , copy] = loads;
     const sheet = plan.arriving ? copy : null, flat = plan.arriving ? null : copy;
@@ -782,6 +870,8 @@ export class ReaderMotion {
     }
     for (const animation of animations) animation.updatePlaybackRate(this.speed);
     transaction.animations.push(...animations);
+    transaction.timing.stage('animationScheduled');
+    requestAnimationFrame(() => { if (!signal.aborted) transaction.timing.stage('firstAnimationFrame'); });
     uncoveredCell.style.opacity = cell.style.opacity = shadowCell.style.opacity = '';
     // Arriving, the window now shows the old page and the new one lies under it; otherwise the old
     // page stays where it is as the sheet.
@@ -791,11 +881,23 @@ export class ReaderMotion {
     // Landed, the flat copy shows the whole destination over the turning parts (its animation holds
     // its last frame); turning back on a single page, the destination is the flat sheet underneath.
     // Take the turning parts away.
+    // Retire the windows while keeping their documents connected for cleanup's resident pool.
+    if ('moveBefore' in Element.prototype) {
+      const retired = document.createElement('div');
+      retired.style.display = 'none'; overlay.append(retired);
+      for (const box of [uncoveredCell, cell]) for (const pane of box.querySelectorAll<HTMLElement>('.motion-page')) {
+        if (pane.querySelector('iframe')) retired.moveBefore(pane, null);
+      }
+    }
     uncoveredCell.remove(); cell.remove(); shadowCell.remove();
     this.land(transaction);
   }
   async change(element: HTMLElement, effect: string, duration: number, direction: number, update: () => void | Promise<void>, retainPage = false,
-    corner: 'top' | 'bottom' = 'top', spread = false) {
+    corner: 'top' | 'bottom' = 'top', spread = false, requestedAt?: number) {
+    const timing = new MotionTiming(effect, direction, spread, requestedAt);
+    let finishLater = false;
+    let outcome: 'completed' | 'cancelled' | 'failed' = 'completed';
+    try {
     const animated = this.enabled(effect);
     if (!animated && !retainPage) { await update(); return; }
     const frame = element.querySelector<HTMLIFrameElement>('#book-frame');
@@ -806,10 +908,16 @@ export class ReaderMotion {
     // A spread slides and covers as one sheet, the whole reading width, like a single page does.
     const resident = (effect === 'slide' || effect === 'cover') && animated && !retainPage &&
       await this.strip.readyForTurn(element, frame, key);
-    if (revision !== this.revision || key !== this.stripKey) return;
+    if (revision !== this.revision || key !== this.stripKey) { outcome = 'cancelled'; return; }
     if (resident) {
       if (this.active) { this.active.controller.abort(); this.cleanup(this.active); }
-      await this.strip.turn(frame, effect, direction, duration, update, spread);
+      timing.stage('coverReady');
+      await this.strip.turn(frame, effect, direction, duration, async () => { await update(); timing.stage('committed'); }, spread);
+      timing.stage('animationScheduled');
+      requestAnimationFrame(() => timing.stage('firstAnimationFrame'));
+      // Preserve the strip's interruptible return semantics while measuring through its landing.
+      finishLater = true;
+      void this.strip.finished().then(() => { timing.stage('landed'); timing.finish('completed'); });
       return;
     }
     const ready = this.takeStandby(frame);
@@ -821,7 +929,8 @@ export class ReaderMotion {
     overlay.setAttribute('aria-hidden', 'true'); overlay.style.visibility = 'hidden'; overlay.style.opacity = '';
     if (!ready) element.append(overlay);
     const transaction: Transition = { controller: new AbortController(), overlay, frame,
-      visibility: frame.style.visibility, animations: [], cleaned: false, pool: ready ? { doc: ready.doc, panes: ready.pool } : undefined };
+      visibility: frame.style.visibility, animations: [], cleaned: false, pool: ready ? { doc: ready.doc, panes: ready.pool } : undefined,
+      revision: this.revision, key: this.motionKey, timing };
     this.active = transaction;
     let committed: Promise<void> | undefined;
     const commit = () => committed ??= Promise.resolve().then(update);
@@ -834,10 +943,14 @@ export class ReaderMotion {
       overlay.append(spine);
     }
     try {
+      if (ready) timing.record.poolHits++;
+      else timing.record.snapshots++;
       const oldPage = ready?.pane ?? await this.snapshot(frame, overlay, transaction.controller.signal);
+      timing.stage('coverReady');
       overlay.style.visibility = 'visible';
       frame.style.visibility = 'hidden';
       await commit();
+      timing.stage('committed');
       if (transaction.controller.signal.aborted) return;
       // Document replacement must stay covered even when turn animations are off.
       if (!animated) return;
@@ -850,6 +963,7 @@ export class ReaderMotion {
         return;
       }
       const newPage = await this.place(transaction, frame, overlay, transaction.controller.signal);
+      timing.stage('snapshotsReady');
       if (transaction.controller.signal.aborted) return;
       const sign = direction < 0 ? -1 : 1;
       const options: KeyframeAnimationOptions = { duration, fill: 'both', easing: PAGE_EASING };
@@ -870,15 +984,25 @@ export class ReaderMotion {
       } else {
         animate(newPage, [{ opacity: 0 }, { opacity: 1 }]);
       }
+      timing.stage('animationScheduled');
+      requestAnimationFrame(() => { if (!transaction.controller.signal.aborted) timing.stage('firstAnimationFrame'); });
       await Promise.all(transaction.animations.map(animation => animation.finished));
     } catch (error) {
+      outcome = error instanceof DOMException && error.name === 'AbortError' ? 'cancelled' : 'failed';
       if (!committed) await commit();
       else await committed;
       if (!(error instanceof DOMException && ['AbortError', 'SnapshotError'].includes(error.name))) throw error;
     } finally {
+      if (transaction.controller.signal.aborted) outcome = 'cancelled';
       this.cleanup(transaction);
       // Ready for the next one once this page has settled.
       if (this.allowed && this.revision === revision + 1) this.scheduleStandby();
+    }
+    } catch (error) {
+      outcome = 'failed';
+      throw error;
+    } finally {
+      if (!finishLater) timing.finish(outcome);
     }
   }
 }

@@ -1,0 +1,40 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Bundled fold worker regression</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async predicate => {
+  for (let i = 0; i < 500; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
+  throw Error('Bundled motion timed out');
+};
+try {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:1200px;height:800px;border:0';
+  const html = await (await fetch('../dist/index.html')).text();
+  frame.srcdoc = html.replace('<head>', `<head><base href="${location.origin}/dist/"><script type="module" src="/tests/native-mock.ts?fold"><\/script>`);
+  document.body.append(frame);
+  await until(() => frame.contentDocument?.querySelector('.book-card'));
+  const doc = frame.contentDocument, win = frame.contentWindow;
+  const NativeWorker = win.Worker;
+  let workerUrl = '', replies = 0;
+  win.Worker = class extends NativeWorker {
+    constructor(url, options) { super(url, options); workerUrl = String(url); this.addEventListener('message', () => replies++); }
+  };
+  doc.querySelector('.book-card').click();
+  await until(() => !doc.getElementById('reader-view').hidden && doc.getElementById('reader-loading').hidden);
+  await until(() => replies > 0);
+  check(/\/dist\/assets\/fold-worker-.*\.js$/.test(workerUrl), 'production must load the bundled worker under the application CSP');
+  doc.getElementById('next-page').click();
+  await until(() => doc.querySelector('.fold-flap')?.getAnimations().length);
+  await until(() => !doc.querySelector('.page-motion'));
+  const stats = win.drReaderMotionPerformance().at(-1);
+  check(stats.effect === 'turn-fold' && stats.outcome === 'completed' && stats.keyframesCached,
+    'the bundled turn must use the worker-prepared geometry and complete');
+  check(doc.getElementById('book-frame').style.visibility === '' && Number(doc.getElementById('reading-progress').value) > 0,
+    'the live reading page and progress must be restored');
+  check(!win.runtimeErrors.length, 'the bundled fold must have no runtime errors');
+  document.getElementById('result').textContent = 'PASS: bundled worker, CSP, geometry preload, fold playback and live progress';
+  document.documentElement.dataset.result = 'pass';
+} catch (error) { document.getElementById('result').textContent = `FAIL\n${error.stack}`; document.documentElement.dataset.result = 'fail'; }
+</script>

@@ -1,0 +1,134 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Resident turn and geometry cache regression</title>
+<link rel="stylesheet" href="../web/styles.css">
+<pre id="result">RUNNING</pre>
+<div id="page-surface" class="page-surface" style="position:relative;width:980px;height:360px;--reading-paper:#fffaf3">
+  <iframe id="book-frame" sandbox="allow-same-origin"></iframe>
+</div>
+<script type="module">
+import { ReaderMotion, poolSize } from '../web/motion.ts';
+import { motionPerformance } from '../web/motion-performance.ts';
+import { foldFrames } from '../web/fold-turn.ts';
+import { planFold } from '../web/fold-planner.ts';
+const host = document.getElementById('page-surface'), frame = document.getElementById('book-frame');
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async predicate => {
+  for (let i = 0; i < 500; i++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }
+  throw Error('Timed out');
+};
+const load = html => new Promise(resolve => { frame.onload = resolve; frame.srcdoc = html; });
+const html = `<style>html{overflow:hidden}body{margin:0;display:flex;width:5880px;height:360px;font:20px/1.8 'Microsoft YaHei';color:#37352f;background:#fffaf3}section{flex:0 0 490px;padding:30px;box-sizing:border-box}::highlight(mark){background:#e8bd6f}</style>${Array.from({length:12},(_,i)=>`<section><h1>第${i+1}页</h1><p>原文与高亮应保留。</p></section>`).join('')}`;
+const motion = new ReaderMotion();
+
+async function turn(effect, direction, spread, corner) {
+  frame.contentWindow.scrollTo(980, 0);
+  let ended = false, failure;
+  const pending = motion.change(host, effect, 400, direction, () => frame.contentWindow.scrollTo(direction > 0 ? 1960 : 0, 0), false, corner, spread)
+    .then(() => { ended = true; }, error => { ended = true; failure = error; });
+  await until(() => host.querySelector('.page-motion')?.getAnimations({subtree:true}).length || ended);
+  if (failure) throw failure;
+  check(!ended, `${effect}: animation must start`);
+  const animations = host.querySelector('.page-motion').getAnimations({subtree:true});
+  // Capture every animated property's exact samples, duration and target identity.
+  const recipe = animations.map(animation => ({ target: animation.effect.target.className,
+    frames: animation.effect.getKeyframes(), duration: animation.effect.getTiming().duration }));
+  const copies = [...host.querySelectorAll('.page-motion .motion-page iframe')];
+  check(copies.every(copy => copy.contentWindow.CSS.highlights.get('mark')?.size === 1), 'resident documents must preserve highlights');
+  // Completing the geometry creates the landing fade in a later microtask.
+  while (!ended) {
+    for (const animation of host.querySelector('.page-motion')?.getAnimations({subtree:true}) ?? []) animation.finish();
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  await pending;
+  if (failure) throw failure;
+  return recipe;
+}
+
+try {
+  const NativeWorker = window.Worker;
+  let workerReplies = 0;
+  window.Worker = class extends NativeWorker {
+    constructor(...args) { super(...args); this.addEventListener('message', () => workerReplies++); }
+  };
+  // Worker calculation must be numerically identical, including corners, backwards and half pixels.
+  for (const spread of [false,true]) for (const forward of [false,true]) for (const edge of [false,true]) {
+    const plan = {width:490.5,height:360,spread,forward,edge,corner:forward?'top':'bottom',duration:400};
+    const actual = await planFold(plan).frames;
+    check(JSON.stringify(actual) === JSON.stringify(foldFrames(plan)), 'worker geometry must equal the original calculation');
+  }
+  check(workerReplies === 8, 'geometry must actually execute in the worker');
+  window.Worker = class { constructor() { throw Error('Unsupported worker'); } };
+  const fallback = await import('../web/fold-planner.ts?worker-fallback');
+  const fallbackPlan = {width:490,height:360,spread:false,forward:true,corner:'top',duration:400};
+  check(JSON.stringify(await fallback.planFold(fallbackPlan).frames) === JSON.stringify(foldFrames(fallbackPlan)),
+    'worker failure must preserve exact geometry on the main thread');
+  window.Worker = NativeWorker;
+  for (const effect of ['turn','turn-hard','turn-fold','turn-fold-edge']) for (const spread of [false,true]) {
+    motion.prepare(host, 'none', '');
+    await load(html);
+    const doc = frame.contentDocument, range = doc.createRange();
+    range.selectNodeContents(doc.querySelector('p'));
+    doc.defaultView.CSS.highlights.set('mark', new doc.defaultView.Highlight(range));
+    const key = `${effect}-${spread}`;
+    motion.prepare(host, effect, key, spread);
+    await until(() => motion.standby?.pool.length === poolSize(effect, spread));
+    const documents = new Set([...host.querySelectorAll('.page-motion-standby iframe')].map(copy => copy.contentDocument));
+    for (const direction of [1,-1]) for (const corner of ['top','bottom']) {
+      const first = await turn(effect, direction, spread, corner);
+      const second = await turn(effect, direction, spread, corner);
+      const stats = motionPerformance().at(-1);
+      check(stats.snapshots === 0 && stats.poolHits === poolSize(effect, spread) + 1,
+        `${key}: warm turns must reuse all documents (${JSON.stringify(stats)})`);
+      check(stats.keyframesCached, `${key} ${direction} ${corner}: the second turn must reuse geometry`);
+      if (JSON.stringify(first) !== JSON.stringify(second)) {
+        const at = first.findIndex((value, index) => JSON.stringify(value) !== JSON.stringify(second[index]));
+        const a = first[at], b = second[at];
+        const field = ['target','duration','frames'].find(field => JSON.stringify(a?.[field]) !== JSON.stringify(b?.[field]));
+        throw Error(`${key} ${direction} ${corner}: cached playback differs at ${at}.${field}: ${JSON.stringify([a?.[field],b?.[field]]).slice(0,500)}`);
+      }
+      check([...host.querySelectorAll('.page-motion-standby iframe')].every(copy => documents.has(copy.contentDocument)),
+        `${key}: settling must preserve document identities`);
+      check(stats.stages.coverReady <= stats.stages.committed && stats.stages.animationScheduled <= stats.stages.complete,
+        'diagnostics must report ordered turn stages');
+    }
+    // A highlight/layout revision must invalidate documents; book progress stays in the live iframe.
+    motion.prepare(host, effect, `${key}-new-revision`, spread);
+    check(!host.querySelector('.page-motion-standby'), 'revision changes must discard outdated resident highlights');
+  }
+  // Cancellation must release the leased documents rather than resurrecting a stale pool.
+  await load(html);
+  motion.prepare(host, 'turn', 'cancel', true);
+  await until(() => motion.standby?.pool.length === 5);
+  const cancelled = motion.change(host, 'turn', 400, 1, () => frame.contentWindow.scrollTo(980,0), false, 'top', true);
+  await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
+  motion.cancel(); await cancelled;
+  check(!host.querySelector('.page-motion, .page-motion-standby') && frame.style.visibility === '',
+    'cancellation must restore the live page and release pooled documents');
+  check(motionPerformance().at(-1).outcome === 'cancelled', 'cancelled turns must be identified in diagnostics');
+  // Cross-chapter transitions must not reuse the outgoing chapter's document as the new page.
+  motion.prepare(host, 'turn', 'old-chapter', true);
+  await until(() => motion.standby?.pool.length === 5);
+  const oldDocuments = new Set([...host.querySelectorAll('.page-motion-standby iframe')].map(copy => copy.contentDocument));
+  let switched = false;
+  const crossing = motion.change(host, 'turn', 400, 1, async () => {
+    await load(html.replaceAll('原文与高亮应保留。','新章节正文'));
+    motion.prepare(host, 'turn', 'new-chapter', true);
+  }, true, 'top', true).then(() => {switched = true;});
+  await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
+  check([...host.querySelectorAll('.stpageflip-host iframe')].some(copy => copy.contentDocument.body.textContent.includes('新章节正文')),
+    'cross-chapter turns must load the destination chapter');
+  while (!switched) {
+    for (const animation of host.querySelector('.page-motion')?.getAnimations({subtree:true}) ?? []) animation.finish();
+    await new Promise(resolve => setTimeout(resolve,10));
+  }
+  await crossing;
+  await until(() => motion.standby?.pool.length === 5);
+  check([...host.querySelectorAll('.page-motion-standby iframe')].every(copy => !oldDocuments.has(copy.contentDocument)),
+    'the outgoing chapter must never survive in the destination pool');
+  motion.prepare(host, 'none', '');
+  check(!host.querySelector('.page-motion, .page-motion-standby'), 'disabling must release all copies');
+  document.getElementById('result').textContent = 'PASS: resident document identity, exact cached keyframes, worker parity, highlights and invalidation';
+  document.documentElement.dataset.result = 'pass';
+} catch (error) { document.getElementById('result').textContent = `FAIL\n${error.stack}`; document.documentElement.dataset.result = 'fail'; }
+</script>

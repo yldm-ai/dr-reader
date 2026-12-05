@@ -101,3 +101,21 @@
 - 目录区域滚动后停用悬停背景，鼠标实际移动时再恢复；当前章节的选中背景保留，书签、搜索与笔记列表遵循同样的悬停规则。
 - 查词网站选择窗口支持右上角关闭、点击外部空白和 Esc 取消；内部空白不误关闭，取消不会打开查词网站，正常选择网站仍返回所选项。
 - `tests/reader_interactions.html` 通过本地 HTTP 服务运行，使用生产菜单和交互代码以及隔离的内存桥接数据，验证删除请求、菜单状态、各关闭路径和滚动后的悬停恢复。本轮 Edge 无头运行显示 PASS；桌面窗口另确认已有下划线的删除入口与弹框外部点击关闭。
+
+
+## 翻页准备与常驻副本性能回归（2026-12-05）
+
+- `motion.ts` 在销毁翻页引擎、裁剪窗口之前，用 `Element.moveBefore` 回收已经载入的 iframe 文档。当前章节最多保留 `poolSize + 1` 份副本；下次翻页只改变其滚动位置。同章位置变化不再丢弃整个副本池；章节文档、排版/标注修订或动画开关变化会使旧副本失效。取消操作不回收过期事务。缺少 `moveBefore` 的浏览器保留原有重新加载快照的兼容路径。
+- 复杂卷页按视口、材质、方向、翻角、单/双页、DPI 和完整播放时长缓存原引擎采样的样式与目标页揭示几何，最多 24 项。命中时只推进一次最终模型状态，保留原关键帧、阴影、裁剪窗口、清晰文字补偿和落地淡出，省去重复的 DOM 姿态预演。缓存只包含几何和样式，不包含章节正文或 DOM 引用。
+- `fold-planner.ts` 把折页/翻边的 `foldFrames` 原函数移到独立模块 Worker，后台预先准备两个方向和两个翻角，最多缓存 16 组。主线程仍负责 iframe、字体、CSS 高亮及动画提交；Worker 不读取正文。模块 Worker、CSP、消息或启动失败时回退到同一主线程计算函数。软纸/硬纸引擎的 DOM 样式预演仍在主线程，命中缓存后无需重复执行。动画继续由浏览器合成线程播放。
+- 方案查阅了 calibre 的 `src/pyj/read_book/paged_mode.pyj::scroll_to_column` / `HandleWheel.do_scroll`，借鉴保留排版结果、只改变列偏移的思路，在本项目独立实现常驻副本回收，没有复制 GPL 源码或引入 calibre 运行依赖。另比较了 MIT 项目 [foliate-js](https://github.com/johnfactotum/foliate-js) 的常驻文档分页设计和 [grabfold](https://github.com/javocsoft/grabfold) 的纯几何/绘制分工；保留本项目已有动画与依赖。
+
+性能诊断：在应用开发者工具控制台运行 `window.drReaderMotionPerformance()`，取得最近 60 次翻页的结构化记录。`stages` 是相对原始翻页输入的毫秒偏移：`changeStarted` 可看出排队等待，另有 `coverReady`、`committed`、`snapshotsReady`、`keyframesReady`、`animationScheduled`、`firstAnimationFrame`、`landed`、`complete`（依效果适用）。同时记录 `poolHits`、`snapshots`、`keyframesCached` 和完成/取消/失败状态。`firstAnimationFrame` 是提交动画后首次主线程 rAF 回调，不代表 GPU 实际呈现时间；确认显示掉帧仍应使用 Chromium trace。最近一次记录也附在 `performance.getEntriesByName('dr-reader:page-turn')` 的 `detail` 中。记录不含图书标题、正文、笔记或文件路径。
+
+验证结果：
+
+- `pnpm test`：52 项通过；`pnpm build` 与 Release CMake 构建通过；`ctest --test-dir build -C Release --output-on-failure`：4 项通过。
+- `reader_motion`、`motion_reuse`、`reader_layout`、`reader_touchpad`、`production_smoke`、`production_motion` 浏览器回归覆盖现有翻页、常驻副本文档身份、64 次复杂翻页、精确关键帧一致性、高亮、失效、取消、跨章及打包 Worker/CSP 加载。Worker 与主线程几何逐字段一致，并验证 Worker 不能启动时的回退。
+- 使用独立测试书库 `build/real-books-final` 中《庄子》的“齐物论”章节正文与标记作视觉对照；测试中只读取该章节，不改动 EPUB 或书库元数据。与修改前版本对比 7 组软纸、硬纸、折页/翻边的单/双页和前后翻页，取 25% 与 65% 两个姿态，共 14 对截图，关键帧完全一致；RGB 通道最大差异为 1。对照结果位于忽略目录 `build/turn-visual`。
+- Edge / RTX 3080 Laptop GPU / D3D11 / 150% 像素比例，运行 `node --experimental-strip-types scripts/bench-page-turn.ts --rounds 2 --warm 1`。合成正文的四组场景中，请求到翻页开始平均等待从修改前的 99 / 327 / 79 / 146ms，变为 55 / 37 / 29 / 46ms；其中缓存命中的四次内部动画提交为 15 / 16 / 17 / 35ms，8 次均为零新增快照。样本较小，结果用于证明准备阶段改善，不保证所有设备或真实书籍零掉帧，也没有缩短原动画时长。
+- 完整浏览器套件在 `toc_anchors` 的目录指示条中心线对齐断言停止；已构建修改前版本独立复测，出现相同断言失败。该项属于已有布局测试问题，本次没有修改目录布局。

@@ -481,12 +481,14 @@ try {
   await pending;
   await until(() => host.querySelector('.page-motion-standby .motion-page')?.style.visibility === 'visible');
   check(host.querySelector('.page-motion-standby iframe').contentWindow.scrollX === 600, 'a new copy must follow the landed page');
-  // A page changed underneath (here scrolled away) makes the copy stale; the turn loads its own.
+  // A position change within the same chapter repositions the resident document without loading.
   frame.contentWindow.scrollTo(1200, 0);
   const stale = host.querySelector('.page-motion-standby');
   pending = motion.change(host, 'turn-fold', 400, 1, () => frame.contentWindow.scrollTo(1800, 0));
   await until(() => host.querySelector('.page-motion'));
-  check(host.querySelector('.page-motion') !== stale && !stale.isConnected, 'a stale copy must not be used');
+  check(host.querySelector('.page-motion') === stale &&
+    stale.querySelector(':scope > .motion-page iframe').contentWindow.scrollX === 1200,
+    'a resident copy must follow the live position before covering it');
   await pending;
   check(frame.contentWindow.scrollX === 1800, 'the turn after a stale copy must still land');
   motion.prepare(host, 'none', '');

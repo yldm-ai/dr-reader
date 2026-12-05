@@ -919,6 +919,7 @@ export class Reader {
     annotationId = "",
     direction = 0,
     corner: Corner = "top",
+    requestedAt?: number,
   ): Promise<void> {
     if (!this.book) return;
     // Explicit navigation invalidates old input; a queued page turn across chapters does not.
@@ -982,7 +983,7 @@ export class Reader {
       });
       if (retainPage) await this.motion.change($("page-surface"),
         direction && this.settings.mode === "paged" ? this.pageEffect() : "none",
-        this.motionDuration(), direction, update, true, corner, this.isDouble());
+        this.motionDuration(), direction, update, true, corner, this.isDouble(), requestedAt);
       else await update();
     } catch (error) {
       if (generation !== this.generation) return;
@@ -1143,7 +1144,7 @@ export class Reader {
     const view = this.doc.defaultView!;
     this.motion.prepare(surface, this.pageEffect(),
       `${this.generation}|${this.chapter}|${view.innerWidth}x${view.innerHeight}|${JSON.stringify(this.settings)}|${this.annotationRevision ?? 0}`,
-      this.isDouble());
+      this.isDouble(), this.motionDuration());
   }
 
   apply(settings: AppliedSettings): void {
@@ -1641,6 +1642,7 @@ export class Reader {
   }
 
   turn(direction: number, corner: Corner = "top", wheel = false): Promise<void> {
+    const requestedAt = performance.now();
     const revision = this.navigationRevision;
     const bookId = this.book?.id;
     const mode = this.settings?.mode;
@@ -1658,7 +1660,7 @@ export class Reader {
       try {
         if (revision !== this.navigationRevision || bookId !== this.book?.id || mode !== this.settings?.mode ||
             $("app").hidden || document.querySelector("dialog[open]")) return;
-        await this.turnPage(direction, corner);
+        await this.turnPage(direction, corner, requestedAt);
         // Resident turns resolve as soon as they start. Wheel notches must wait for the
         // visible turn to finish so every queued page gets its own animation.
         if (wheel) await this.motion?.finished();
@@ -1673,21 +1675,21 @@ export class Reader {
     return this.turnQueue;
   }
 
-  async turnPage(direction: number, corner: Corner = "top"): Promise<void> {
+  async turnPage(direction: number, corner: Corner = "top", requestedAt?: number): Promise<void> {
     if (!this.doc || this.loading) return;
     this.hideSelection();
     const view = this.doc.defaultView!;
     if (this.settings.mode === "paged") {
       if (direction > 0 && this.page < this.pages - 1) {
         await this.animatePageChange(direction, () =>
-          view.scrollTo((this.page + 1) * view.innerWidth, 0), corner,
+          view.scrollTo((this.page + 1) * view.innerWidth, 0), corner, requestedAt,
         );
         this.report();
         return;
       }
       if (direction < 0 && this.page > 0) {
         await this.animatePageChange(direction, () =>
-          view.scrollTo((this.page - 1) * view.innerWidth, 0), corner,
+          view.scrollTo((this.page - 1) * view.innerWidth, 0), corner, requestedAt,
         );
         this.report();
         return;
@@ -1706,7 +1708,7 @@ export class Reader {
     }
     const next = this.chapter + direction;
     if (next >= 0 && next <= this.book!.chapters.length)
-      await this.load(next, direction > 0 ? 0 : 1, "", "", "", direction, corner);
+      await this.load(next, direction > 0 ? 0 : 1, "", "", "", direction, corner, requestedAt);
   }
 
   /** Two pages side by side need room; a narrow window falls back to one page. */
@@ -1734,7 +1736,7 @@ export class Reader {
     return Math.round(duration * Math.min(2, Math.max(1, Math.sqrt(ratio))));
   }
 
-  async animatePageChange(direction: number, update: () => void, corner: Corner = "top"): Promise<void> {
+  async animatePageChange(direction: number, update: () => void, corner: Corner = "top", requestedAt?: number): Promise<void> {
     const effect = this.pageEffect();
     if (effect === "none") {
       update();
@@ -1749,6 +1751,7 @@ export class Reader {
       false,
       corner,
       this.isDouble(),
+      requestedAt,
     );
   }
 

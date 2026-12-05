@@ -4,6 +4,7 @@ import { MotionTiming } from './motion-performance.ts';
 import { planFold } from './fold-planner.ts';
 import { preparePageImages } from './page-images.ts';
 import { PageReservoir } from './page-reservoir.ts';
+import type { PageFlip } from './vendor/page-flip/PageFlip.ts';
 
 /** A loaded copy of the page on show, kept so the next transition can cover the live page at once. */
 type Standby = {
@@ -16,6 +17,21 @@ type Standby = {
 
 /** Ready copies of the chapter a transition places instead of loading (see place). */
 type Pool = { doc: Document | null; panes: HTMLDivElement[] };
+
+/** A fully initialized, empty StPageFlip scene waiting for page documents at the next turn. */
+type FlipScene = {
+  key: string;
+  effect: string;
+  spread: boolean;
+  direction: number;
+  width: number;
+  height: number;
+  pageWidth: number;
+  host: HTMLDivElement;
+  buffer: HTMLDivElement;
+  pages: HTMLDivElement[];
+  flip: PageFlip;
+};
 
 /**
  * How many copies of the chapter a transition places besides the one covering the live page: each
@@ -200,6 +216,10 @@ export class ReaderMotion {
   private geometryHost?: HTMLDivElement;
   private preparation?: { effect: string; spread: boolean; duration: number };
   private readonly warmed = new Set<string>();
+  private readonly flipScenes = new Map<string, FlipScene[]>();
+  private sceneTimer = 0;
+  private preparingScenes = false;
+  private sceneRevision = 0;
   private readonly reservoir = new PageReservoir();
   private lastDirection = 1;
 
@@ -229,8 +249,12 @@ export class ReaderMotion {
     if (changed || effect === 'none' || !this.allowed) this.reservoir.clear();
     this.motionKey = key; this.surface = element; this.poolSize = size;
     this.preparation = this.allowed && effect.startsWith('turn') ? { effect, spread, duration } : undefined;
-    if (changed || !this.preparation) this.stopGeometryPreparation();
+    if (changed || !this.preparation) {
+      this.stopGeometryPreparation();
+      this.clearFlipScenes();
+    }
     if (this.preparation && effect !== 'turn-fold' && effect !== 'turn-fold-edge') this.scheduleGeometryPreparation();
+    if (this.preparation && (effect === 'turn' || effect === 'turn-hard')) this.scheduleFlipScenes();
     if (frame?.contentDocument && this.allowed && effect !== 'none') void preparePageImages(frame.contentDocument);
     if (frame && this.allowed && effect.startsWith('turn')) this.preparePageReserve(frame);
     if (changed && frame && this.allowed && (effect === 'turn-fold' || effect === 'turn-fold-edge')) {
@@ -261,7 +285,8 @@ export class ReaderMotion {
     transaction.release?.();
     if (!this.geometryOnly && !transaction.controller.signal.aborted && this.allowed &&
       transaction.key === this.motionKey && transaction.revision === this.revision) {
-      this.scheduleGeometryPreparation(); this.preparePageReserve(transaction.frame);
+      this.scheduleGeometryPreparation(); this.scheduleFlipScenes();
+      this.preparePageReserve(transaction.frame);
     }
   }
 
@@ -269,6 +294,147 @@ export class ReaderMotion {
     if (this.geometryOnly || !this.surface || !this.preparation || !this.allowed) return;
     this.reservoir.prepare(this.surface, frame, this.motionKey, this.poolSize + 1,
       (source, parent, signal, shown) => this.snapshot(source, parent, signal, shown), () => this.busy, this.lastDirection);
+  }
+
+  private flipSceneKey(effect: string, spread: boolean, direction: number, width: number, height: number) {
+    return JSON.stringify([effect, spread, direction < 0 ? -1 : 1, width, height, devicePixelRatio]);
+  }
+
+  private clearFlipScenes(): void {
+    clearTimeout(this.sceneTimer);
+    this.sceneRevision++;
+    for (const scenes of this.flipScenes.values()) for (const scene of scenes) {
+      scene.flip.destroy();
+      scene.buffer.remove();
+    }
+    this.flipScenes.clear();
+  }
+
+  private async createFlipScene(effect: string, spread: boolean, direction: number,
+    width: number, height: number, buffer: HTMLDivElement): Promise<FlipScene> {
+    const { PageFlip } = await import('./vendor/page-flip/PageFlip.ts');
+    const density = effect === 'turn-hard' ? 'hard' : 'soft';
+    const copied = !spread && density === 'soft';
+    const pageWidth = spread ? width / 2 : width;
+    const host = document.createElement('div');
+    host.className = 'stpageflip-host stpageflip-buffered'; host.dataset.scene = 'buffer';
+    const pages = Array.from({ length: spread ? 4 : copied ? 3 : 2 }, () => {
+      const page = document.createElement('div');
+      page.className = 'stpageflip-page';
+      page.dataset.density = density;
+      page.style.width = `${pageWidth}px`;
+      page.style.height = `${height}px`;
+      return page;
+    });
+    const forward = direction > 0;
+    const unturn = !spread && !forward && density === 'soft';
+    const ahead = forward || unturn;
+    const startPage = spread ? (forward ? 0 : 2) : ahead ? 0 : 1;
+    const flip = new PageFlip(host, {
+      width: pageWidth, height, size: 'fixed',
+      usePortrait: !spread, autoSize: false, startPage,
+      drawShadow: true, maxShadowOpacity: .32, flippingTime: 800,
+      showCover: false, useMouseEvents: false, showPageCorners: false,
+      mobileScrollSupport: false, clickEventForward: false,
+    });
+    try {
+      buffer.append(host);
+      await new Promise<void>((resolve, reject) => {
+        flip.on('init', () => resolve());
+        try { flip.loadFromHTML(pages); } catch (error) { reject(error); }
+      });
+      if (flip.getOrientation() !== (spread ? 'landscape' : 'portrait')) throw new Error('无法初始化翻页场景');
+      // A resident scene stays laid out but does not run a no-op animation loop until selected.
+      flip.getRender().stop();
+      return {
+        key: this.flipSceneKey(effect, spread, direction, width, height),
+        effect, spread, direction, width, height, pageWidth,
+        host, buffer, pages, flip,
+      };
+    } catch (error) {
+      flip.destroy();
+      throw error;
+    }
+  }
+
+  private takeFlipScene(effect: string, spread: boolean, direction: number,
+    width: number, height: number, overlay: HTMLElement): FlipScene | null {
+    const key = this.flipSceneKey(effect, spread, direction, width, height);
+    const scenes = this.flipScenes.get(key);
+    while (scenes?.length) {
+      const scene = scenes.pop()!;
+      if (!scene.buffer.isConnected) {
+        scene.flip.destroy();
+        continue;
+      }
+      overlay.prepend(scene.host);
+      scene.buffer.remove();
+      scene.host.classList.remove('stpageflip-buffered');
+      scene.host.classList.add('stpageflip-engaged');
+      scene.host.dataset.scene = 'active';
+      scene.flip.getRender().start();
+      return scene;
+    }
+    if (scenes?.length === 0) this.flipScenes.delete(key);
+    return null;
+  }
+
+  private scheduleFlipScenes(): void {
+    clearTimeout(this.sceneTimer);
+    const settings = this.preparation;
+    if (this.geometryOnly || !this.allowed || !this.surface ||
+      !settings || !['turn', 'turn-hard'].includes(settings.effect)) return;
+    // Refill as soon as the previous landing has released the GPU; a wheel queue resumes in about
+    // one paint, so a 250 ms idle delay would miss the next turn.
+    this.sceneTimer = window.setTimeout(() => { void this.prepareFlipScenes(); }, 50);
+  }
+
+  private async prepareFlipScenes(): Promise<void> {
+    const surface = this.surface, settings = this.preparation;
+    if (this.preparingScenes || !surface || !settings || this.active ||
+      !this.allowed || !['turn', 'turn-hard'].includes(settings.effect)) return;
+    this.preparingScenes = true;
+    const revision = this.sceneRevision;
+    try {
+      const width = surface.clientWidth, height = surface.clientHeight;
+      // One scene plays while the second is ready for the next turn in the same direction;
+      // one scene in the opposite direction covers an immediate reversal.
+      for (const [direction, wanted] of [[this.lastDirection, 2], [-this.lastDirection, 1]] as const) {
+        const key = this.flipSceneKey(settings.effect, settings.spread, direction, width, height);
+        const scenes = this.flipScenes.get(key) ?? [];
+        this.flipScenes.set(key, scenes);
+        while (scenes.length < wanted) {
+          await idle();
+          if (revision !== this.sceneRevision || this.active || !this.allowed ||
+            !this.preparation || this.preparation.effect !== settings.effect ||
+            this.preparation.spread !== settings.spread || !surface.isConnected) return;
+          const buffer = document.createElement('div');
+          buffer.className = 'flip-scene-buffer';
+          buffer.style.cssText = `position:absolute;inset:0;width:${width}px;height:${height}px;` +
+            'overflow:hidden;opacity:0;pointer-events:none;contain:strict;z-index:-2';
+          buffer.setAttribute('aria-hidden', 'true');
+          surface.append(buffer);
+          try {
+            const scene = await this.createFlipScene(settings.effect, settings.spread,
+              direction, width, height, buffer);
+            if (revision !== this.sceneRevision || this.active || !this.allowed ||
+              !this.preparation || this.preparation.effect !== settings.effect ||
+              this.preparation.spread !== settings.spread) {
+              scene.flip.destroy(); buffer.remove(); return;
+            }
+            scenes.push(scene);
+          } catch {
+            buffer.remove();
+            // A failed scene construction is deterministic for this environment. Stop rather
+            // than spinning through idle callbacks forever; a later turn can still use the cold
+            // fallback and a settings or viewport change will retry the buffer.
+            break;
+          }
+        }
+      }
+    } finally {
+      this.preparingScenes = false;
+    }
   }
 
   private stopGeometryPreparation(): void {
@@ -477,6 +643,7 @@ export class ReaderMotion {
   cancel(preservePages = false) {
     if (!this.geometryOnly) this.stopGeometryPreparation();
     if (preservePages) this.reservoir.stop(); else this.reservoir.clear();
+    if (!preservePages) this.clearFlipScenes();
     this.dropStandby();
     this.revision++;
     this.strip.reset();
@@ -533,16 +700,31 @@ export class ReaderMotion {
 
   private async turnPage(transaction: Transition, oldPage: HTMLDivElement,
     effect: string, duration: number, direction: number, corner: 'top' | 'bottom', spread = false) {
-    // Keep the browser-only engine (StPageFlip, vendored in web/vendor/page-flip) out of Node-side
-    // reader tests and non-turn loads.
-    const { PageFlip } = await import('./vendor/page-flip/PageFlip.ts');
     const { overlay, controller } = transaction;
     const signal = controller.signal;
-    const host = document.createElement('div');
-    host.className = 'stpageflip-host';
-    // Build the engine underneath the old snapshot; removing that snapshot reveals
-    // the first frame of the turn. Visibility cannot hide it: the panes opt back in.
-    overlay.prepend(host);
+    const width = overlay.clientWidth;
+    let scene = this.takeFlipScene(effect, spread, direction, width, overlay.clientHeight, overlay);
+    if (scene) transaction.timing.record.sceneHits++;
+    else {
+      // Keep the browser-only engine out of Node-side tests and non-turn loads. A cold fallback
+      // remains available while the idle scene buffers are still being constructed.
+      const buffer = document.createElement('div');
+      buffer.className = 'flip-scene-active';
+      buffer.style.cssText = `position:absolute;inset:0;width:${width}px;height:${overlay.clientHeight}px;` +
+        'overflow:hidden;contain:strict';
+      overlay.prepend(buffer);
+      scene = await this.createFlipScene(effect, spread, direction, width, overlay.clientHeight, buffer);
+      scene.host.classList.remove('stpageflip-buffered');
+      scene.host.classList.add('stpageflip-engaged');
+      scene.host.dataset.scene = 'active';
+    }
+    const aborted = () => new DOMException('Page turn canceled', 'AbortError');
+    if (signal.aborted) {
+      scene.flip.destroy(); scene.buffer.remove();
+      throw aborted();
+    }
+    const { host, pages, flip, pageWidth } = scene;
+    transaction.disposeFlip = () => flip.destroy();
     const forward = direction > 0;
     const density = effect === 'turn-hard' ? 'hard' : 'soft';
     // In single-page mode StPageFlip turns back by sliding a flat sheet in from the
@@ -551,43 +733,15 @@ export class ReaderMotion {
     // A two-page spread uses StPageFlip's own landscape book, which already turns both ways.
     const unturn = !spread && !forward && density === 'soft';
     const ahead = forward || unturn;
-    const width = overlay.clientWidth, pageWidth = spread ? width / 2 : width;
+    const startPage = flip.getCurrentPageIndex();
     host.dataset.layout = spread ? 'double' : 'single';
     host.dataset.density = density;
     host.dataset.corner = corner;
     host.dataset.direction = forward ? 'forward' : 'backward';
+    flip.getSettings().flippingTime = duration;
     // Only a single-page soft curl needs a separate copy of the curling page for its flap.
     const copied = !spread && density === 'soft';
-    const pages = Array.from({ length: spread ? 4 : copied ? 3 : 2 }, () => {
-      const page = document.createElement('div');
-      page.className = 'stpageflip-page';
-      page.dataset.density = density;
-      page.style.width = `${pageWidth}px`;
-      page.style.height = `${overlay.clientHeight}px`;
-      return page;
-    });
-    // Spreads: [left, right] of the spread turned from, then of the one turned to (in book order).
-    const startPage = spread ? (forward ? 0 : 2) : ahead ? 0 : 1;
-    const flip = new PageFlip(host, {
-      width: pageWidth, height: overlay.clientHeight, size: 'fixed',
-      usePortrait: !spread, autoSize: false, startPage,
-      drawShadow: true, maxShadowOpacity: .32, flippingTime: duration,
-      showCover: false, useMouseEvents: false, showPageCorners: false,
-      mobileScrollSupport: false, clickEventForward: false,
-    });
-    transaction.disposeFlip = () => flip.destroy();
-    const aborted = () => new DOMException('Page turn canceled', 'AbortError');
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => reject(aborted());
-      signal.addEventListener('abort', onAbort, { once: true });
-      flip.on('init', () => { signal.removeEventListener('abort', onAbort); resolve(); });
-      flip.loadFromHTML(pages);
-      if (signal.aborted) onAbort();
-    });
-    if (signal.aborted) throw aborted();
     host.dataset.orientation = flip.getOrientation() ?? '';
-    // Portrait lays out one full-width page even in a wide window; a spread needs two.
-    if (flip.getOrientation() !== (spread ? 'landscape' : 'portrait')) throw new Error('无法初始化翻页');
     // Single: [resting page, page revealed under the curl, copy of the resting page for the flap].
     // Spread: book order, so a backward turn starts on the second spread and flips back.
     // The new page is copied straight from the live frame, which already shows it; the old one only
@@ -893,6 +1047,7 @@ export class ReaderMotion {
         .map(frame => frame.contentDocument).filter(doc => !!doc));
       const ready = await Promise.all([...docs].map(doc => preparePageImages(doc, controller.signal, true)));
       timing.record.decodedImages = ready.reduce((count, entry) => count + entry.images, 0);
+      timing.record.imageLayers = ready.reduce((count, entry) => count + entry.promoted, 0);
       timing.stage('imagesReady');
       // Photograph and shadow layers must be exposed to the middle of the fold before visible
       // playback, rather than uploading/rasterizing their newly uncovered tiles mid-animation.

@@ -41,6 +41,8 @@ try {
   check(prewarmed>0&&img.naturalWidth===2400,'prewarming resident textures must not alter the live chapter picture');
   const compacted=await preparePageImages(doc,undefined,true,true);
   check(compacted.compacted>0,`resident page copies must receive display-resolution picture textures: ${JSON.stringify({compacted:compacted.compacted,compactVariants:retainedCompactCount(),src:img.currentSrc,size:[img.naturalWidth,img.naturalHeight],box:[img.offsetWidth,img.offsetHeight]})}`);
+  check(compacted.promoted>0&&compacted.promoted<=4,
+    `isolated viewport photographs should receive a bounded image layer: ${JSON.stringify(compacted)}`);
   check(img.naturalWidth<2400&&img.naturalHeight<3200,'compacted copies must release their full-resolution page texture');
   check(img.style.willChange==='transform','a compacted photograph can move as one stable compositor layer');
   const second=document.createElement('iframe');
@@ -96,9 +98,25 @@ try {
     'lossless resident texture must preserve transparent pixels');
   alphaFrame.remove();
 
+  const iconFrame=document.createElement('iframe');
+  iconFrame.style.cssText='width:600px;height:600px';
+  iconFrame.srcdoc=`<style>body{margin:0;display:grid;grid-template-columns:repeat(2,380px);gap:12px}img{display:block;width:380px;height:250px;object-fit:cover}</style>${Array.from({length:12},()=>`<img src="${imageUrl}">`).join('')}`;
+  document.body.append(iconFrame);
+  await new Promise(resolve=>{iconFrame.onload=resolve;});
+  const icons=await preparePageImages(iconFrame.contentDocument,undefined,true,true);
+  check(icons.visible>4&&icons.promoted<=4,
+    'many visible illustrations must share the page shell instead of creating an unbounded layer set');
+  iconFrame.remove();
+
   const motion=new ReaderMotion();
   motion.prepare(host,'turn','photos',false,400);
   await until(()=>motion.standby?.pool.length===poolSize('turn',false)&&motion.warmed.size>0);
+  await until(()=>[...motion.flipScenes.values()].reduce((count,scenes)=>count+scenes.length,0)>=3);
+  check([...host.querySelectorAll('.flip-scene-buffer')].length>=3,
+    'idle pre-initialized flip scenes must be connected and laid out before the first turn');
+  const bufferedShadow=host.querySelector('.flip-scene-buffer .stf__outerShadow');
+  check(!bufferedShadow||getComputedStyle(bufferedShadow).willChange==='auto',
+    'idle scene buffers must not retain compositor layers');
   const residentPhotos=[...host.querySelectorAll('.page-motion-standby iframe')].flatMap(copy=>[...copy.contentDocument.images]);
   check(residentPhotos.some(image=>image.currentSrc.startsWith('blob:')&&image.naturalWidth<2400),
     'resident slide copies must use their compact texture rather than the source photograph');
@@ -121,13 +139,15 @@ try {
     const stats=motionPerformance().at(-1);
     check(stats.decodedImages>0&&stats.stages.imagesReady<=stats.stages.layersReady&&stats.stages.layersReady<=stats.stages.animationScheduled,
       'image decoding and layer preparation must precede the visible animation clock');
+    check(stats.imageLayers>0&&stats.imageLayers<=24,'each animation page must respect its bounded image-layer budget');
     check(frame.style.visibility===''&&!host.querySelector('.page-motion'),'landing must restore the selectable live page');
     const pool=cutWindowPoolStats();
     check(pool.windows>0&&pool.dirty===0,'pooled fold surfaces must release every page node from the previous turn');
     return {stats,reused};
   }
   const first=await turn('turn',false,1,600);
-  check(first.stats.keyframesCached&&first.stats.positionCacheHits>0&&first.reused,'first click must use pre-recorded geometry and target-position documents');
+  check(first.stats.keyframesCached&&first.stats.positionCacheHits>0&&first.stats.sceneHits>0&&first.reused,
+    'first click must use a pre-initialized scene, recorded geometry and target-position documents');
   for(const [effect,spread,direction]of [['turn-hard',true,1],['turn-fold',false,1],['turn-fold-edge',true,-1]]){
     motion.prepare(host,'none','');const width=spread?980:600;host.style.width=width+'px';
     await load(book(width,spread));frame.contentWindow.scrollTo(direction<0?width:0,0);

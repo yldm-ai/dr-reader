@@ -8,7 +8,9 @@ export interface MotionRecord {
   snapshots: number;
   keyframesCached: boolean;
   decodedImages: number;
+  imageLayers: number;
   positionCacheHits: number;
+  sceneHits: number;
   outcome: 'completed' | 'cancelled' | 'failed';
 }
 
@@ -26,7 +28,8 @@ export class MotionTiming {
   constructor(effect: string, direction: number, spread: boolean, requestedAt = performance.now()) {
     this.started = requestedAt;
     this.record = { effect, direction, spread, stages: { input: 0 }, poolHits: 0,
-      snapshots: 0, keyframesCached: false, decodedImages: 0, positionCacheHits: 0, outcome: 'completed' };
+      snapshots: 0, keyframesCached: false, decodedImages: 0, imageLayers: 0, positionCacheHits: 0,
+      sceneHits: 0, outcome: 'completed' };
     this.stage('changeStarted');
   }
 

@@ -106,7 +106,7 @@ try {
   motion.prepare(host, 'turn', 'cancel', true);
   await until(() => motion.standby?.pool.length === 5);
   const cancelled = motion.change(host, 'turn', 400, 1, () => frame.contentWindow.scrollTo(980,0), false, 'top', true);
-  await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
+  await until(() => host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping');
   motion.cancel(); await cancelled;
   check(!host.querySelector('.page-motion, .page-motion-standby') && frame.style.visibility === '',
     'cancellation must restore the live page and release pooled documents');
@@ -120,8 +120,8 @@ try {
     await load(html.replaceAll('原文与高亮应保留。','新章节正文'));
     motion.prepare(host, 'turn', 'new-chapter', true);
   }, true, 'top', true).then(() => {switched = true;});
-  await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
-  check([...host.querySelectorAll('.stpageflip-host iframe')].some(copy => copy.contentDocument.body.textContent.includes('新章节正文')),
+  await until(() => host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping');
+  check([...host.querySelectorAll('.page-motion .stpageflip-host iframe')].some(copy => copy.contentDocument.body.textContent.includes('新章节正文')),
     'cross-chapter turns must load the destination chapter');
   while (!switched) {
     for (const animation of host.querySelector('.page-motion')?.getAnimations({subtree:true}) ?? []) animation.finish();

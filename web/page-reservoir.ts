@@ -2,6 +2,8 @@ import { preparePageImages } from './page-images.ts';
 
 type Entry = { pane: HTMLDivElement; x: number; y: number };
 type Capture = (source: HTMLIFrameElement, parent: HTMLElement, signal: AbortSignal, shown: boolean) => Promise<HTMLDivElement>;
+const nextPaint = () => new Promise<void>(resolve =>
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
 
 /**
  * Keep separate, decoded documents at neighbouring page offsets, without scrolling the live book.
@@ -54,27 +56,44 @@ export class PageReservoir {
     const signal = this.controller.signal, doc = this.doc, layer = this.layer!;
     const view = live.contentWindow!, width = view.innerWidth, x = view.scrollX, y = view.scrollY;
     const max = Math.max(0, doc!.documentElement.scrollWidth - width);
-    const offsets = [...new Set([direction, 0, -direction, 2 * direction, -2 * direction, 3 * direction, -3 * direction]
-      .map(step => Math.min(max, Math.max(0, x + step * width))))];
+    const at = (step: number) => Math.min(max, Math.max(0, x + step * width));
+    // Fill the pages visible in the next two turns first. Far positions continue in idle time.
+    const near = [...new Set([direction, 0, -direction].map(at))];
+    const far = [...new Set([2 * direction, -2 * direction, 3 * direction, -3 * direction].map(at))]
+      .filter(offset => !near.includes(offset));
+    const phases = [
+      { offsets: near, copies: 1 },
+      { offsets: near, copies: Math.min(2, quota) },
+      { offsets: far, copies: 1 },
+      { offsets: near, copies: quota },
+      { offsets: far, copies: quota },
+    ];
+    const count = (offset: number) =>
+      this.entries.filter(entry => Math.abs(entry.x - offset) < .5 && Math.abs(entry.y - y) < .5).length;
     this.timer = window.setTimeout(() => {
       void (async () => {
-        // Round-robin neighbouring offsets: a single copy of every page is useful sooner than
-        // six copies of just one. Retain all visited positions until the chapter/layout changes.
+        // Progressive capture: adjacent pages first, then enough copies for both directions, then
+        // distant positions. Every captured document is laid out and committed before the next idle
+        // task so a foreground turn never inherits a pile of half-committed page layouts.
         for (;;) {
           let added = false;
-          for (const offset of offsets) {
-            if (signal.aborted || busy() || live.contentDocument !== doc) return;
-            if (this.entries.filter(entry => Math.abs(entry.x - offset) < .5 && Math.abs(entry.y - y) < .5).length >= quota) continue;
-            await new Promise<void>(resolve => 'requestIdleCallback' in window
-              ? requestIdleCallback(() => resolve()) : setTimeout(resolve, 20));
-            if (signal.aborted || busy()) return;
-            const pane = await capture(live, layer, signal, false);
-            if (signal.aborted || live.contentDocument !== doc) { pane.remove(); return; }
-            pane.querySelector('iframe')!.contentWindow!.scrollTo(offset, y);
-            await preparePageImages(pane.querySelector('iframe')!.contentDocument!, signal, true);
-            const target = pane.querySelector('iframe')!.contentWindow!;
-            this.entries.push({ pane, x: target.scrollX, y: target.scrollY });
-            added = true;
+          for (const phase of phases) for (const offset of phase.offsets) {
+            while (count(offset) < phase.copies && count(offset) < quota) {
+              if (signal.aborted || busy() || live.contentDocument !== doc) return;
+              await new Promise<void>(resolve => 'requestIdleCallback' in window
+                ? requestIdleCallback(() => resolve()) : setTimeout(resolve, 20));
+              if (signal.aborted || busy()) return;
+              const pane = await capture(live, layer, signal, false);
+              if (signal.aborted || live.contentDocument !== doc) { pane.remove(); return; }
+              const target = pane.querySelector('iframe')!.contentWindow!;
+              target.scrollTo(offset, y);
+              await preparePageImages(target.document, signal, true);
+              target.document.documentElement.getBoundingClientRect();
+              await nextPaint();
+              if (signal.aborted || busy()) { pane.remove(); return; }
+              this.entries.push({ pane, x: target.scrollX, y: target.scrollY });
+              added = true;
+            }
           }
           if (!added) return;
         }

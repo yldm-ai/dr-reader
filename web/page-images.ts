@@ -13,8 +13,22 @@ const documents = new WeakMap<Document, Promise<ImageReadiness>>();
 const compactedDocuments = new WeakMap<Document, Promise<number>>();
 /** Above this size the page shell is already the stable texture; a second layer only thrashes GPU tiles. */
 const MAX_IMAGE_LAYER_PIXELS = 4_000_000;
-export interface ImageReadiness { images: number; failed: number; visible: number; compacted: number }
-const hints = new WeakMap<Document, { key: string; visible: number }>();
+/** Animated copies are temporary LODs; the live chapter keeps the source-resolution bitmap. */
+const MOTION_TEXTURE_DPR = 1.5;
+const LARGE_MOTION_TEXTURE_DPR = 1.25;
+const LARGE_IMAGE_PIXELS = 8_000_000;
+/** Small inline illustrations ride in the page shell; a few isolated pictures get their own layers. */
+const MAX_PROMOTED_IMAGE_LAYERS = 4;
+const MIN_PROMOTED_IMAGE_AREA = 90_000;
+const MAX_PROMOTED_IMAGE_AREA = 5_500_000;
+export interface ImageReadiness {
+  images: number;
+  failed: number;
+  visible: number;
+  promoted: number;
+  compacted: number;
+}
+const hints = new WeakMap<Document, { key: string; visible: number; promoted: number }>();
 type CompactGroup = {
   key: string;
   bitmap: Promise<ImageBitmap | undefined>;
@@ -82,7 +96,8 @@ function compactSize(image: HTMLImageElement, view: Window): [number, number] | 
   if (fit === 'scale-down') scale = Math.min(1, boxWidth / width, boxHeight / height);
   else if (fit === 'cover') scale = Math.max(boxWidth / width, boxHeight / height);
   else scale = Math.min(boxWidth / width, boxHeight / height);
-  const deviceScale = Math.max(1, view.devicePixelRatio || 1);
+  const deviceScale = Math.max(1, Math.min(view.devicePixelRatio || 1,
+    width * height >= LARGE_IMAGE_PIXELS ? LARGE_MOTION_TEXTURE_DPR : MOTION_TEXTURE_DPR));
   // object-fit:fill maps the source to the box independently on each axis. Encoding its intrinsic
   // aspect ratio would leave one texture axis larger than anything the page can expose.
   const compactWidth = Math.max(1, Math.min(width,
@@ -220,7 +235,7 @@ export function preparePageImages(doc: Document, signal?: AbortSignal, promote =
           if (!await decode(pending[next++])) failed++;
         }
       }));
-      return { images: pending.length, failed, visible: 0, compacted: 0 };
+      return { images: pending.length, failed, visible: 0, promoted: 0, compacted: 0 };
     })();
     documents.set(doc, ready);
   }
@@ -228,28 +243,41 @@ export function preparePageImages(doc: Document, signal?: AbortSignal, promote =
   if (!compact && !promote) return prepared;
   return prepared.then(async report => {
     const compacted = compact ? await compactImages(doc, signal) : 0;
-    return { ...report, visible: promote ? promoteImages(doc) : 0, compacted };
+    const layers = promote ? promoteImages(doc) : { visible: 0, promoted: 0 };
+    return { ...report, ...layers, compacted };
   });
 }
 
-function promoteImages(doc: Document): number {
+function promoteImages(doc: Document): { visible: number; promoted: number } {
   const view = doc.defaultView;
-  if (!view) return 0;
+  if (!view) return { visible: 0, promoted: 0 };
   const key = `${view.scrollX}|${view.scrollY}|${view.innerWidth}|${view.innerHeight}`;
   const previous = hints.get(doc);
-  if (previous?.key === key) return previous.visible;
+  if (previous?.key === key) return { visible: previous.visible, promoted: previous.promoted };
   // Read geometry once after decode, then apply hints in a separate pass. Only viewport pictures
   // that fit in a normal compositor tile become layers. A 12 MP photograph already travels in the
   // page shell's layer; promoting it separately creates a second giant texture and more GPU work.
   const images = [...doc.images];
-  const visible = new Set([...images, ...doc.querySelectorAll<SVGImageElement>('svg image')].filter(image => {
+  const visible = [...images, ...doc.querySelectorAll<SVGImageElement>('svg image')].filter(image => {
     const rect = image.getBoundingClientRect();
     return rect.right > -32 && rect.left < view.innerWidth + 32 && rect.bottom > -32 && rect.top < view.innerHeight + 32;
-  }));
-  for (const image of images) image.style.willChange = visible.has(image) &&
-    image.naturalWidth * image.naturalHeight <= MAX_IMAGE_LAYER_PIXELS ? 'transform' : 'auto';
-  hints.set(doc, { key, visible: visible.size });
-  return visible.size;
+  });
+  const eligible = images.map(image => {
+    const rect = image.getBoundingClientRect();
+    return { image, area: Math.max(0, rect.width * rect.height) };
+  }).filter(({ image, area }) => visible.includes(image) &&
+    image.naturalWidth * image.naturalHeight <= MAX_IMAGE_LAYER_PIXELS &&
+    area >= MIN_PROMOTED_IMAGE_AREA).sort((a, b) => b.area - a.area);
+  const promoted = new Set<HTMLImageElement>();
+  let budget = MAX_PROMOTED_IMAGE_AREA;
+  for (const { image, area } of eligible) {
+    if (promoted.size >= MAX_PROMOTED_IMAGE_LAYERS || area > budget) continue;
+    promoted.add(image);
+    budget -= area;
+  }
+  for (const image of images) image.style.willChange = promoted.has(image) ? 'transform' : 'auto';
+  hints.set(doc, { key, visible: visible.length, promoted: promoted.size });
+  return { visible: visible.length, promoted: promoted.size };
 }
 
 export const retainedImageCount = () => bitmaps.size;

@@ -3102,10 +3102,10 @@ body > .page-surface { max-width: none; }
 /* z-index 0 keeps the engine under the old snapshot pane until that pane is removed. */
 .stpageflip-host { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; overflow: hidden; transform: none !important; }
 .stpageflip-host .stf__item { transform-style: flat; }
-.stpageflip-host :is(.stf__outerShadowClip, .stf__outerShadow, .stf__innerShadow,
+.stpageflip-host.stpageflip-engaged :is(.stf__outerShadowClip, .stf__outerShadow, .stf__innerShadow,
   .stf__hardShadow, .stf__hardInnerShadow) { contain: layout paint; will-change: transform; }
-.stpageflip-host .stf__shadowTone { will-change: opacity; }
-.stpageflip-host .motion-page iframe,
+.stpageflip-host.stpageflip-engaged .stf__shadowTone { will-change: opacity; }
+.stpageflip-host.stpageflip-engaged .motion-page iframe,
 .fold-uncovered .motion-page iframe,
 .fold-cell .motion-page iframe { will-change: transform; }
 .stpageflip-host .stf__wrapper { position: relative; width: 100%; height: 100%; }

@@ -58,8 +58,8 @@ try {
         doc.defaultView.CSS.highlights.set('test-mark', new doc.defaultView.Highlight(mark));
         const next = direction > 0 ? width : 0;
         pending = motion.change(host, effect, 600, direction, () => doc.defaultView.scrollTo(next, 0), false, corner);
-        await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
-        const engine = host.querySelector('.stpageflip-host');
+        await until(() => host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping');
+        const engine = host.querySelector('.page-motion .stpageflip-host');
         check(engine.dataset.orientation === 'portrait', `${width}: StPageFlip must stay in single-page mode`);
         check(getComputedStyle(engine).transform === 'none' &&
           [...engine.querySelectorAll('[class*="Shadow"]')].every(item => !item.style.transform.includes('3d')),
@@ -115,7 +115,7 @@ try {
   pending = motion.change(host, 'turn', 400, 1, () => frame.contentWindow.scrollTo(600, 0));
   await until(() => host.querySelector('.page-motion')?.getAnimations().some(animation =>
     animation.effect.getKeyframes().some(keyframe => keyframe.opacity === '0')));
-  check(frame.style.visibility === '' && host.querySelector('.stpageflip-host')?.dataset.state === 'read',
+  check(frame.style.visibility === '' && host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'read',
     'the live page must be visible under the fading landed sheet');
   await pending;
   check(!host.querySelector('.page-motion') && frame.contentWindow.scrollX === 600, 'the landing fade must end on the live page');
@@ -125,14 +125,14 @@ try {
   pending = motion.change(host, 'turn', 400, -1, () => frame.contentWindow.scrollTo(0, 0));
   await until(() => host.querySelector('.page-motion')?.getAnimations().some(animation =>
     animation.effect.getKeyframes().some(keyframe => keyframe.opacity === '0')));
-  const landedSheet = [...host.querySelectorAll('.stpageflip-host .stf__item')].find(item => item.style.zIndex === '5');
+  const landedSheet = [...host.querySelectorAll('.page-motion .stpageflip-host .stf__item')].find(item => item.style.zIndex === '5');
   const landedPose = landedSheet?.style.cssText;
   await new Promise(resolve => setTimeout(resolve, 60));
   check(landedSheet && getComputedStyle(landedSheet).display !== 'none' && landedSheet.style.cssText === landedPose,
     'a backward turn must keep its landing pose through the fade instead of redrawing the page it left');
   // The page being left (engine page 1) must be gone: hidden, or clipped to nothing as the
   // returned sheet lands. Its starting pose showed it whole, and so did the library's resting state.
-  const leftPage = host.querySelectorAll('.stpageflip-host .stf__item')[1];
+  const leftPage = host.querySelectorAll('.page-motion .stpageflip-host .stf__item')[1];
   // The engine's cuts are windows turned at the fold (Render.ts cutWindows): what the window keeps
   // of the page's box is what shows of it.
   const cut = leftPage.querySelector(':scope > .stf__cut');
@@ -156,14 +156,14 @@ try {
   check(frame.contentWindow.scrollX === 0, 'the backward landing fade must end on the live previous page');
   // A cancelled library turn must tear down its renderer and show the committed live page.
   pending = motion.change(host, 'turn', 600, 1, () => frame.contentWindow.scrollTo(980, 0));
-  await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
+  await until(() => host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping');
   motion.cancel(); await pending;
   check(!host.querySelector('.page-motion') && frame.style.visibility === '', 'cancelled StPageFlip must release its overlay');
   // A new chapter is rendered before the old page is removed, using the same engine.
   pending = motion.change(host, 'turn', 600, 1, () => load(original.replace('第一页', '下一章')), true, 'bottom');
-  await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
-  check(host.querySelector('.stpageflip-host').dataset.corner === 'bottom', 'cross-chapter turn must keep the pointer corner');
-  check([...host.querySelectorAll('.stpageflip-host iframe')].some(item => item.contentDocument.body.textContent.includes('下一章')),
+  await until(() => host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping');
+  check(host.querySelector('.page-motion .stpageflip-host').dataset.corner === 'bottom', 'cross-chapter turn must keep the pointer corner');
+  check([...host.querySelectorAll('.page-motion .stpageflip-host iframe')].some(item => item.contentDocument.body.textContent.includes('下一章')),
     'cross-chapter page-flip must wait for the new chapter');
   await pending;
   // In-chapter slides and covers run on resident copies: they start at once, and a turn during a
@@ -262,7 +262,7 @@ try {
       const start = render.startAnimation.bind(render);
       render.startAnimation = (frames, time, done) => start(frames.map(draw => () => {
         draw();
-        const engine = host.querySelector('.stpageflip-host');
+        const engine = host.querySelector('.page-motion .stpageflip-host');
         const spine = host.querySelector('.stpageflip-spine');
         if (engine?.dataset.density === 'soft' && spine?.style.opacity === '0') spineFaded.add(render);
         if (draw !== frames.at(-1) || engine?.dataset.density !== 'soft' || checkedLandings.has(render)) return;
@@ -320,12 +320,12 @@ try {
           const overlay = host.querySelector('.page-motion');
           early ||= [...(overlay?.querySelectorAll(':scope > .motion-page') ?? [])].some(pane =>
             getComputedStyle(pane).visibility === 'visible' && pane.querySelector('iframe')?.contentWindow?.scrollX === target);
-          if (host.querySelector('.stpageflip-host')?.dataset.state === 'flipping') resolve(); else requestAnimationFrame(watch);
+          if (host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping') resolve(); else requestAnimationFrame(watch);
         };
         watch();
       });
       check(!early, `${effect} ${direction}: the new spread must not show before the turn starts`);
-      const engine = host.querySelector('.stpageflip-host');
+      const engine = host.querySelector('.page-motion .stpageflip-host');
       check(engine.dataset.orientation === 'landscape' && engine.dataset.layout === 'double' && engine.dataset.pageCount === '4',
         `${effect} ${direction}: spreads must use the landscape book with four pages`);
       check(Math.abs(engine.getBoundingClientRect().width - 980) < 1, 'the spread engine must fill the reading width');
@@ -386,7 +386,7 @@ try {
     const watch = () => {
       shownEarly ||= [...host.querySelectorAll('.page-motion > .motion-page')].some(pane =>
         getComputedStyle(pane).visibility === 'visible' && pane.querySelector('iframe')?.contentWindow?.scrollX === 1960);
-      if (host.querySelector('.stpageflip-host')?.dataset.state === 'flipping') resolve(); else requestAnimationFrame(watch);
+      if (host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping') resolve(); else requestAnimationFrame(watch);
     };
     watch();
   });
@@ -506,7 +506,7 @@ try {
     await until(() => motion.standby?.pool.length === 5);
     const target = direction > 0 ? 1960 : 0;
     pending = motion.change(host, effect, 500, direction, () => frame.contentWindow.scrollTo(target, 0), false, 'bottom', true);
-    await until(() => host.querySelector('.stpageflip-host')?.dataset.state === 'flipping');
+    await until(() => host.querySelector('.page-motion .stpageflip-host')?.dataset.state === 'flipping');
     const offsets = [...host.querySelectorAll('.stpageflip-page .motion-page iframe')].map(item => item.contentWindow.scrollX);
     const expected = direction > 0 ? [980, 980, target, target] : [target, target, 980, 980];
     check(offsets.join() === expected.join(), `${effect} ${direction}: pooled spread copies must show their own pages (${offsets})`);

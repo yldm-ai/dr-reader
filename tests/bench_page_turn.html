@@ -11,6 +11,7 @@
 <script type="module">
 import { ReaderMotion } from '../web/motion.ts';
 import { prewarmPageImages } from '../web/page-images.ts';
+import { motionPerformance } from '../web/motion-performance.ts';
 const host = document.getElementById('page-surface'), frame = document.getElementById('book-frame');
 const load = html => new Promise(resolve => { frame.onload = resolve; frame.srcdoc = html; });
 let photos = [];
@@ -28,7 +29,7 @@ async function measure(motion, effect, direction, spread, width, start = directi
   const busy = Number(new URLSearchParams(location.search).get('busy') ?? 0);
   let blocker;
   const observer = new MutationObserver(() => {
-    const state = host.querySelector('.stpageflip-host')?.dataset.state;
+    const state = host.querySelector('.page-motion .stpageflip-host')?.dataset.state;
     if (state === 'flipping' && !moving) {
       moving = true; startedAt = performance.now(); performance.mark('turn-start');
       if (busy) blocker = setInterval(() => { const end = performance.now() + busy; while (performance.now() < end); }, 50);
@@ -45,7 +46,7 @@ async function measure(motion, effect, direction, spread, width, start = directi
   clearInterval(blocker);
   observer.disconnect();
   await new Promise(resolve => setTimeout(resolve, 120));
-  return { total, startMs: startedAt - t0 };
+  return { total, startMs: startedAt - t0, sceneHit: motionPerformance().at(-1)?.sceneHits ?? 0 };
 }
 
 try {
@@ -82,6 +83,8 @@ try {
     if (new URLSearchParams(location.search).get('warm') === '1') {
       motion.prepare(host, 'turn', name, spread);
       while (motion.standby?.pool.length !== (spread ? 5 : 4)) await new Promise(resolve => setTimeout(resolve, 10));
+      while ([...motion.flipScenes.values()].reduce((count, scenes) => count + scenes.length, 0) < 3)
+        await new Promise(resolve => setTimeout(resolve, 10));
     }
     if (sequence) {
       motion.prepare(host, 'turn', name, spread);
@@ -90,20 +93,20 @@ try {
         longFrames.length = 0;
         const measured = await measure(motion, 'turn', 1, spread, width, page * width);
         results[`${name}-${page + 1}`] = { longFrames: longFrames.length,
-          startMs: Math.round(measured.startMs), turnMs: Math.round(measured.total) };
+          startMs: Math.round(measured.startMs), turnMs: Math.round(measured.total), sceneHits: measured.sceneHit };
       }
       continue;
     }
     for (const direction of [1, -1]) {
-      let totals = 0, starts = 0;
+      let totals = 0, starts = 0, sceneHits = 0;
       longFrames.length = 0;
       const rounds = Number(new URLSearchParams(location.search).get('rounds') ?? 5);
       for (let round = 0; round < rounds; round++) {
         const measured = await measure(motion, 'turn', direction, spread, width);
-        totals += measured.total; starts += measured.startMs;
+        totals += measured.total; starts += measured.startMs; sceneHits += measured.sceneHit;
       }
       results[`${name}-${direction > 0 ? 'forward' : 'backward'}`] = { longFrames: longFrames.length,
-        startMs: Math.round(starts / rounds), turnMs: Math.round(totals / rounds) };
+        startMs: Math.round(starts / rounds), turnMs: Math.round(totals / rounds), sceneHits };
     }
   }
   window.benchResult = results;

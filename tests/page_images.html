@@ -8,12 +8,14 @@
 </div>
 <script type="module">
 import { ReaderMotion,poolSize } from '../web/motion.ts';
-import { preparePageImages,retainedImageCount } from '../web/page-images.ts';
+import { preparePageImages,prewarmPageImages,retainedCompactCount,retainedImageCount } from '../web/page-images.ts';
 import { motionPerformance } from '../web/motion-performance.ts';
+import { cutWindowPoolStats } from '../web/vendor/page-flip/Render/Render.ts';
 const host=document.getElementById('page-surface'),frame=document.getElementById('book-frame');
 const check=(value,message)=>{if(!value)throw Error(message);};
 const until=async predicate=>{for(let i=0;i<1200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,10));}throw Error('Image preparation timed out');};
-const load=html=>new Promise(resolve=>{frame.onload=resolve;frame.srcdoc=html;});
+const loadInto=(target,html)=>new Promise(resolve=>{target.onload=resolve;target.srcdoc=html;});
+const load=html=>loadInto(frame,html);
 try {
   const canvas=document.createElement('canvas');canvas.width=2400;canvas.height=3200;
   const context=canvas.getContext('2d'),gradient=context.createLinearGradient(0,0,2400,3200);
@@ -35,21 +37,71 @@ try {
   check(retainedImageCount()===1,'the same photograph, including SVG references, must retain one original bitmap');
   check(img.naturalWidth===2400&&img.naturalHeight===3200,'original image resolution must be retained');
   check(!img.style.willChange,'decoding the live page must preserve its rendering hints');
-  await preparePageImages(doc,undefined,true);
-  check(img.style.willChange==='auto','a giant photograph must stay in its page shell instead of becoming a second large texture');
+  const prewarmed=await prewarmPageImages(doc);
+  check(prewarmed>0&&img.naturalWidth===2400,'prewarming resident textures must not alter the live chapter picture');
+  const compacted=await preparePageImages(doc,undefined,true,true);
+  check(compacted.compacted>0,`resident page copies must receive display-resolution picture textures: ${JSON.stringify({compacted:compacted.compacted,compactVariants:retainedCompactCount(),src:img.currentSrc,size:[img.naturalWidth,img.naturalHeight],box:[img.offsetWidth,img.offsetHeight]})}`);
+  check(img.naturalWidth<2400&&img.naturalHeight<3200,'compacted copies must release their full-resolution page texture');
+  check(img.style.willChange==='transform','a compacted photograph can move as one stable compositor layer');
   const second=document.createElement('iframe');
   second.srcdoc=`<img src="${imageUrl}">`;
   document.body.append(second);
   await new Promise(resolve=>{second.onload=resolve;});
   let repeatedDecodes=0;
   second.contentDocument.images[0].decode=async()=>{repeatedDecodes++;};
-  await preparePageImages(second.contentDocument,undefined,true);
+  await preparePageImages(second.contentDocument,undefined,true,true);
   check(repeatedDecodes===0,'the same picture source must not decode again in a resident page copy');
   second.remove();
+
+  const cancelFrame=document.createElement('iframe');
+  cancelFrame.srcdoc=`<img src="${imageUrl}" style="display:block;width:300px;height:200px;object-fit:fill"><img src="${imageUrl}" style="display:block;width:450px;height:250px;object-fit:fill">`;
+  document.body.append(cancelFrame);
+  await new Promise(resolve=>{cancelFrame.onload=resolve;});
+  const cancelDoc=cancelFrame.contentDocument;
+  await preparePageImages(cancelDoc);
+  let releaseCompaction;
+  const compactionGate=new Promise(resolve=>releaseCompaction=resolve);
+  let compactDecodes=0;
+  for(const image of cancelDoc.images){
+    const native=image.decode.bind(image);
+    image.decode=async()=>{compactDecodes++;await compactionGate;await native();};
+  }
+  const compactionController=new AbortController();
+  const cancelledCompaction=preparePageImages(cancelDoc,compactionController.signal,false,true)
+    .catch(error=>error.name);
+  await until(()=>compactDecodes>0);
+  compactionController.abort();
+  check(await cancelledCompaction==='AbortError','cancellation must detach from shared image compaction immediately');
+  const recoveredCompaction=preparePageImages(cancelDoc,undefined,false,true);
+  releaseCompaction();
+  check((await recoveredCompaction).compacted>=2,
+    'cancelling one resident copy must not poison compaction for the next copy');
+  cancelFrame.remove();
+
+  const alphaCanvas=document.createElement('canvas');alphaCanvas.width=1200;alphaCanvas.height=900;
+  const alphaContext=alphaCanvas.getContext('2d');
+  alphaContext.clearRect(0,0,1200,900);alphaContext.fillStyle='#c34f45';alphaContext.fillRect(250,180,700,540);
+  const alphaUrl=URL.createObjectURL(await new Promise(resolve=>alphaCanvas.toBlob(resolve,'image/png')));
+  const alphaFrame=document.createElement('iframe');
+  alphaFrame.srcdoc=`<img src="${alphaUrl}" style="display:block;width:240px;height:180px;object-fit:fill">`;
+  document.body.append(alphaFrame);
+  await new Promise(resolve=>{alphaFrame.onload=resolve;});
+  const alphaDoc=alphaFrame.contentDocument,alpha=alphaDoc.images[0];
+  await preparePageImages(alphaDoc);
+  await preparePageImages(alphaDoc,undefined,false,true);
+  check(alpha.naturalWidth<1200&&alpha.naturalHeight<900,'alpha image must receive a viewport-sized texture');
+  const sample=document.createElement('canvas');sample.width=240;sample.height=180;
+  const sampleContext=sample.getContext('2d');sampleContext.drawImage(alpha,0,0,240,180);
+  check(sampleContext.getImageData(0,0,1,1).data[3]===0&&sampleContext.getImageData(120,90,1,1).data[3]>0,
+    'lossless resident texture must preserve transparent pixels');
+  alphaFrame.remove();
 
   const motion=new ReaderMotion();
   motion.prepare(host,'turn','photos',false,400);
   await until(()=>motion.standby?.pool.length===poolSize('turn',false)&&motion.warmed.size>0);
+  const residentPhotos=[...host.querySelectorAll('.page-motion-standby iframe')].flatMap(copy=>[...copy.contentDocument.images]);
+  check(residentPhotos.some(image=>image.currentSrc.startsWith('blob:')&&image.naturalWidth<2400),
+    'resident slide copies must use their compact texture rather than the source photograph');
   check(frame.contentWindow.scrollX===0&&!motionPerformance().length,'background geometry preparation must not navigate or report fake turns');
   await until(()=>motion.reservoir.entries.filter(entry=>entry.x===600).length>=3);
   const warmedDocuments=new Set(motion.reservoir.entries.map(entry=>entry.pane.querySelector('iframe').contentDocument));
@@ -61,7 +113,7 @@ try {
     let finished=false;const settled=motion.finished().then(()=>finished=true);
     await Promise.resolve();check(!finished,'finished() must include complex turns, not just the slide strip');
     const copies=[...host.querySelectorAll('.page-motion iframe')];
-    check(copies.every(copy=>[...copy.contentDocument.images].every(image=>image.complete&&image.naturalWidth===2400)),
+    check(copies.every(copy=>[...copy.contentDocument.images].every(image=>image.complete&&image.naturalWidth>0&&image.naturalWidth<=2400)),
       'all photographs in animation documents must be decoded before visible movement');
     const reused=copies.some(copy=>warmedDocuments.has(copy.contentDocument));
     while(!ended){for(const animation of host.querySelector('.page-motion')?.getAnimations({subtree:true})??[])animation.finish();await new Promise(resolve=>setTimeout(resolve,10));}
@@ -70,6 +122,8 @@ try {
     check(stats.decodedImages>0&&stats.stages.imagesReady<=stats.stages.layersReady&&stats.stages.layersReady<=stats.stages.animationScheduled,
       'image decoding and layer preparation must precede the visible animation clock');
     check(frame.style.visibility===''&&!host.querySelector('.page-motion'),'landing must restore the selectable live page');
+    const pool=cutWindowPoolStats();
+    check(pool.windows>0&&pool.dirty===0,'pooled fold surfaces must release every page node from the previous turn');
     return {stats,reused};
   }
   const first=await turn('turn',false,1,600);
@@ -89,7 +143,7 @@ try {
   await load('<img src="data:image/png;base64,broken">');
   const broken=await preparePageImages(frame.contentDocument);
   check(broken.failed===1,'a broken illustration must be non-fatal');
-  document.getElementById('result').textContent='PASS: decode barrier, retained full-resolution bitmap, SVG, position cache, background geometry, layer preflight, completion and cancellation';
+  document.getElementById('result').textContent='PASS: decode barrier, full-resolution live bitmap, viewport PNGs, cancellation recovery, alpha, pooled surfaces and layer preflight';
   document.documentElement.dataset.result='pass';
 }catch(error){document.getElementById('result').textContent='FAIL\n'+error.stack;document.documentElement.dataset.result='fail';}
 </script>

@@ -127,7 +127,7 @@ export class PageStrip {
         const target = slot.frame.contentDocument;
         if (!target || this.key !== key) { done(); return; }
         await target.fonts.ready;
-        await preparePageImages(target, undefined, true);
+        await preparePageImages(target, undefined, true, true);
         if (this.key !== key) { done(); return; }
         copyHighlights(doc, target);
         slot.ready = true;

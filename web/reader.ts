@@ -17,7 +17,7 @@ import { QuickMenus } from "./reader-quick-menus.ts";
 import { sameReading } from "./settings-state.ts";
 import { pageMargins, pageClickDirection, pageCorner } from "./reading-layout.ts";
 import { ChapterCache } from "./chapter-cache.ts";
-import { preparePageImages } from "./page-images.ts";
+import { prewarmPageImages } from "./page-images.ts";
 import { icon } from "./icons.ts";
 import { OverlayScrollbar } from "./scrollbar.ts";
 import { ColorPicker } from "./color-picker.ts";
@@ -1104,7 +1104,7 @@ export class Reader {
     this.refreshAnnotations();
     this.apply(this.settings);
     await doc.fonts?.ready;
-    await preparePageImages(doc);
+    await prewarmPageImages(doc);
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     if (doc !== this.doc) return;
     // apply() above scheduled a reflow for this document; the measurement below supersedes it.

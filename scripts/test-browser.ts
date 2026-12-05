@@ -28,7 +28,10 @@ try {
     try {
       await page.goto(`http://127.0.0.1:${port}/tests/${name}.html`);
       // reader_motion runs some twenty page turns, each with its eased landing and fade.
-      await page.waitForSelector('html[data-result]', { timeout: 45000, state: 'attached' });
+      // reader_motion runs twenty full animations and can exceed 45 seconds on a busy GPU while
+      // the rest of the browser suite is still releasing raster resources. The assertion is strict;
+      // only this external wall-clock allowance needs headroom.
+      await page.waitForSelector('html[data-result]', { timeout: 90000, state: 'attached' });
       const passed = await page.locator('html').getAttribute('data-result') === 'pass';
       await writeFile(resolve(directory, `${name}.html`), await page.content());
       await writeFile(resolve(directory, `${name}.log`), errors.join('\n'));

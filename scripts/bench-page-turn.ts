@@ -1,7 +1,8 @@
 // Soft page turn benchmark: frame intervals while the sheet moves, long animation frames and
 // main-thread time per turn, for a single page and a two-page spread in both directions.
 // Usage: node --experimental-strip-types scripts/bench-page-turn.ts [--throttle 4] [--rounds 5] [--busy 30]
-// (--busy N blocks the main thread N ms every 50 ms; --images 1 adds full-resolution JPEGs)
+// (--busy N blocks the main thread N ms every 50 ms; --images 1 adds full-resolution JPEGs;
+//  --sequence 1 turns through eight distinct forward pages instead of revisiting four positions)
 // GPU compositing stays on (ANGLE/D3D11), as in WebView2, so raster costs are realistic.
 import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
@@ -12,7 +13,8 @@ const option = (name: string, fallback: number) => {
   const index = process.argv.indexOf(`--${name}`);
   return index > 0 ? Number(process.argv[index + 1]) : fallback;
 };
-const throttle = option('throttle', 1), rounds = option('rounds', 5), busy = option('busy', 0), warm = option('warm', 0), photos = option('images', 0);
+const throttle = option('throttle', 1), rounds = option('rounds', 5), busy = option('busy', 0),
+  warm = option('warm', 0), photos = option('images', 0), sequence = option('sequence', 0);
 const fixture = 'bench_page_turn';
 const edge = process.env.DR_EDGE_PATH || ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
@@ -30,7 +32,8 @@ try {
   const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
   const before = await metrics();
   await browser.startTracing(page, { categories: ['blink.user_timing', 'benchmark', 'cc', 'viz', 'disabled-by-default-devtools.timeline'] });
-  await page.goto(`http://127.0.0.1:${port}/tests/${fixture}.html?rounds=${rounds}&busy=${busy}&warm=${warm}&images=${photos}`);
+  await page.goto(`http://127.0.0.1:${port}/tests/${fixture}.html?rounds=${rounds}&busy=${busy}` +
+    `&warm=${warm}&images=${photos}&sequence=${sequence}`);
   await page.waitForSelector('html[data-result]', { timeout: 180000, state: 'attached' });
   const after = await metrics();
   const trace = JSON.parse((await browser.stopTracing()).toString()) as { traceEvents: { name: string; ts: number; dur?: number; ph: string; args?: Record<string, any> }[] };

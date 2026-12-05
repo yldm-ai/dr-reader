@@ -518,7 +518,7 @@ export class ReaderMotion {
         try {
           await target.fonts.ready;
           target.defaultView!.scrollTo(x, y);
-          await preparePageImages(target, signal, true);
+          await preparePageImages(target, signal, true, true);
           if (signal.aborted) return abort();
           target.defaultView!.scrollTo(x, y);
           copyHighlights(doc, target);
@@ -894,9 +894,9 @@ export class ReaderMotion {
       const ready = await Promise.all([...docs].map(doc => preparePageImages(doc, controller.signal, true)));
       timing.record.decodedImages = ready.reduce((count, entry) => count + entry.images, 0);
       timing.stage('imagesReady');
-      // Photograph layers must be exposed to the middle of the fold before visible playback,
-      // rather than uploading/rasterizing their newly uncovered tiles mid-animation.
-      for (const progress of ready.some(entry => entry.visible > 0) ? [.5, 0] : [0]) {
+      // Photograph and shadow layers must be exposed to the middle of the fold before visible
+      // playback, rather than uploading/rasterizing their newly uncovered tiles mid-animation.
+      for (const progress of [.5, 0]) {
         for (const animation of animations) animation.currentTime = Number(animation.effect!.getTiming().duration) * progress;
         if (!document.hidden) await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
         if (controller.signal.aborted || transaction.cleaned) throw new DOMException('Page preparation cancelled', 'AbortError');

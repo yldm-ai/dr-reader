@@ -1,17 +1,27 @@
 /**
  * Decode before a page moves. `load`/fonts.ready do not guarantee decoded pixels, and scrolling
  * a pooled iframe can otherwise put a large JPEG's first decode in the middle of a turn.
- * Retain original-resolution bitmaps for this session: no downsampling, eviction or book writes.
+ * Retain original-resolution bitmaps for this session, and pre-encode viewport-resolution PNGs for
+ * resident turn copies. Nothing is evicted or written back to the book.
  * calibre's iframe.content_loaded / paged_mode.fit_images likewise settle content before layout;
  * this is an independent browser decode/retention implementation, not copied calibre code.
  */
 const bitmaps = new Map<string, Promise<ImageBitmap | undefined>>();
 const sources = new Map<string, Promise<boolean>>();
+const compactVariants = new Map<string, Promise<string | undefined>>();
 const documents = new WeakMap<Document, Promise<ImageReadiness>>();
+const compactedDocuments = new WeakMap<Document, Promise<number>>();
 /** Above this size the page shell is already the stable texture; a second layer only thrashes GPU tiles. */
 const MAX_IMAGE_LAYER_PIXELS = 4_000_000;
-export interface ImageReadiness { images: number; failed: number; visible: number }
+export interface ImageReadiness { images: number; failed: number; visible: number; compacted: number }
 const hints = new WeakMap<Document, { key: string; visible: number }>();
+type CompactGroup = {
+  key: string;
+  bitmap: Promise<ImageBitmap | undefined>;
+  width: number;
+  height: number;
+  images: HTMLImageElement[];
+};
 
 function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise;
@@ -19,7 +29,13 @@ function abortable<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {
     const abort = () => reject(new DOMException('Image preparation cancelled', 'AbortError'));
     signal.addEventListener('abort', abort, { once: true });
-    promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+    promise.then(value => {
+      signal.removeEventListener('abort', abort);
+      resolve(value);
+    }, error => {
+      signal.removeEventListener('abort', abort);
+      reject(error);
+    });
   });
 }
 
@@ -56,7 +72,130 @@ function decode(image: HTMLImageElement): Promise<boolean> {
   return pending;
 }
 
-export function preparePageImages(doc: Document, signal?: AbortSignal, promote = false): Promise<ImageReadiness> {
+function compactSize(image: HTMLImageElement, view: Window): [number, number] | undefined {
+  const width = image.naturalWidth, height = image.naturalHeight;
+  const boxWidth = image.offsetWidth, boxHeight = image.offsetHeight;
+  if (!width || !height || !boxWidth || !boxHeight) return;
+  const fit = getComputedStyle(image).objectFit;
+  let scale = 1;
+  if (fit === 'none') return;
+  if (fit === 'scale-down') scale = Math.min(1, boxWidth / width, boxHeight / height);
+  else if (fit === 'cover') scale = Math.max(boxWidth / width, boxHeight / height);
+  else scale = Math.min(boxWidth / width, boxHeight / height);
+  const deviceScale = Math.max(1, view.devicePixelRatio || 1);
+  // object-fit:fill maps the source to the box independently on each axis. Encoding its intrinsic
+  // aspect ratio would leave one texture axis larger than anything the page can expose.
+  const compactWidth = Math.max(1, Math.min(width,
+    Math.ceil((fit === 'fill' ? boxWidth : width * scale) * deviceScale)));
+  const compactHeight = Math.max(1, Math.min(height,
+    Math.ceil((fit === 'fill' ? boxHeight : height * scale) * deviceScale)));
+  if (compactWidth >= width && compactHeight >= height) return;
+  return [compactWidth, compactHeight];
+}
+
+function compactGroups(doc: Document, view: Window): Map<string, CompactGroup> {
+  const groups = new Map<string, CompactGroup>();
+  for (const image of doc.images) {
+    const source = image.currentSrc || image.src;
+    const bitmap = bitmaps.get(`${source}|${image.naturalWidth}x${image.naturalHeight}`);
+    const size = compactSize(image, view);
+    if (!source || !bitmap || !size || /\.gif(?:[?#]|$)/i.test(source)) continue;
+    const [width, height] = size;
+    const key = `${source}|${width}x${height}`;
+    let group = groups.get(key);
+    if (!group) groups.set(key, group = { key, bitmap, width, height, images: [] });
+    group.width = Math.max(group.width, width); group.height = Math.max(group.height, height);
+    group.images.push(image);
+  }
+  return groups;
+}
+
+function encode(key: string, bitmap: Promise<ImageBitmap | undefined>, width: number,
+  height: number): Promise<string | undefined> {
+  let pending = compactVariants.get(key);
+  if (!pending) {
+    pending = (async () => {
+      try {
+        const source = await bitmap;
+        if (!source) return;
+        const canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        const context = canvas.getContext('2d', { alpha: true });
+        if (!context) return;
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(source, 0, 0, width, height);
+        // The variant is already at viewport resolution. Lossless encoding avoids a second round of
+        // color and transparency changes while retaining the much smaller GPU texture.
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        return blob ? URL.createObjectURL(blob) : undefined;
+      } catch { return undefined; }
+    })();
+    compactVariants.set(key, pending);
+  }
+  return pending;
+}
+
+function compactImages(doc: Document, signal?: AbortSignal): Promise<number> {
+  let compacting = compactedDocuments.get(doc);
+  if (!compacting) {
+    compacting = (async () => {
+      const view = doc.defaultView;
+      if (!view) return 0;
+      const groups = compactGroups(doc, view);
+      let compacted = 0;
+      for (const group of groups.values()) {
+        // A shared cache operation must finish even when one caller cancels. Only that caller's
+        // returned promise is aborted below; otherwise one cancelled turn would poison this
+        // document's compactedDocuments entry for every later resident copy.
+        const url = await encode(group.key, group.bitmap, group.width, group.height);
+        if (!url) continue;
+        const probe = new view.Image();
+        probe.decoding = 'async'; probe.src = url;
+        try {
+          await probe.decode();
+          if (!probe.naturalWidth) { URL.revokeObjectURL(url); continue; }
+        } catch { URL.revokeObjectURL(url); continue; }
+        for (const image of group.images) {
+          const width = image.offsetWidth, height = image.offsetHeight;
+          const src = image.getAttribute('src'), srcset = image.getAttribute('srcset');
+          const sizes = image.getAttribute('sizes'), styleWidth = image.style.width, styleHeight = image.style.height;
+          image.removeAttribute('srcset'); image.removeAttribute('sizes');
+          image.style.width = `${width}px`; image.style.height = `${height}px`;
+          image.src = url;
+          try {
+            await image.decode();
+            compacted++;
+          } catch {
+            if (src === null) image.removeAttribute('src'); else image.setAttribute('src', src);
+            if (srcset !== null) image.setAttribute('srcset', srcset);
+            if (sizes !== null) image.setAttribute('sizes', sizes);
+            image.style.width = styleWidth; image.style.height = styleHeight;
+          }
+        }
+      }
+      return compacted;
+    })();
+    compactedDocuments.set(doc, compacting);
+  }
+  return abortable(compacting, signal);
+}
+
+/** Build display-resolution textures without changing the live chapter's original images. */
+export async function prewarmPageImages(doc: Document, signal?: AbortSignal): Promise<number> {
+  await preparePageImages(doc, signal);
+  const view = doc.defaultView;
+  if (!view) return 0;
+  let encoded = 0;
+  for (const group of compactGroups(doc, view).values()) {
+    if (signal?.aborted) throw new DOMException('Image preparation cancelled', 'AbortError');
+    if (await abortable(encode(group.key, group.bitmap, group.width, group.height), signal)) encoded++;
+  }
+  return encoded;
+}
+
+export function preparePageImages(doc: Document, signal?: AbortSignal, promote = false,
+  compact = false): Promise<ImageReadiness> {
   const images = [...doc.images];
   let ready = documents.get(doc);
   if (!ready) {
@@ -78,16 +217,19 @@ export function preparePageImages(doc: Document, signal?: AbortSignal, promote =
       let next = 0, failed = 0;
       await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
         while (next < pending.length) {
-          if (signal?.aborted) throw new DOMException('Image preparation cancelled', 'AbortError');
           if (!await decode(pending[next++])) failed++;
         }
       }));
-      return { images: pending.length, failed, visible: 0 };
+      return { images: pending.length, failed, visible: 0, compacted: 0 };
     })();
     documents.set(doc, ready);
   }
   const prepared = abortable(ready, signal);
-  return promote ? prepared.then(report => ({ ...report, visible: promoteImages(doc) })) : prepared;
+  if (!compact && !promote) return prepared;
+  return prepared.then(async report => {
+    const compacted = compact ? await compactImages(doc, signal) : 0;
+    return { ...report, visible: promote ? promoteImages(doc) : 0, compacted };
+  });
 }
 
 function promoteImages(doc: Document): number {
@@ -111,3 +253,4 @@ function promoteImages(doc: Document): number {
 }
 
 export const retainedImageCount = () => bitmaps.size;
+export const retainedCompactCount = () => compactVariants.size;

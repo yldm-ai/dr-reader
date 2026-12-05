@@ -58,7 +58,7 @@ export class PageFlip extends EventObject {
      */
     public destroy(): void {
         this.destroyed = true;
-        this.render?.stop();
+        this.render?.dispose();
         this.ui?.destroy();
         this.block.remove();
     }

@@ -60,6 +60,17 @@ type RecordedPlayback = { signature: string; styles: string[]; classes: string[]
 // Geometry/style recipes only. DOM nodes and publication contents must never enter this cache.
 const playbacks = new Map<string, RecordedPlayback>();
 const windowPlans = new Map<string, { windowFrames: Keyframe[]; planeFrames: Keyframe[] }>();
+const cutWindowsPool = new Map<string, HTMLElement[]>();
+
+/** Test/diagnostic snapshot proving recycled cut surfaces contain no page nodes from their last turn. */
+export function cutWindowPoolStats(): { windows: number; dirty: number } {
+    const windows = [...cutWindowsPool.values()].flat();
+    return {
+        windows: windows.length,
+        dirty: windows.filter(window => (window.firstElementChild?.childNodes.length ?? 0) > 0).length,
+    };
+}
+
 /** dr-reader: properties the compositor animates, with their Web Animations keyframe names. */
 const ANIMATED = new Map([
     ['transform', 'transform'],
@@ -195,14 +206,22 @@ function cutWindows(element: HTMLElement, keyframes: Keyframe[]):
             transform: `translate(0px, ${px(reach / 2)}) rotate(${(-angle).toFixed(6)}rad) translate(${px(-through.x)}, ${px(-through.y)})` });
     }
     if (!cached) windowPlans.set(planKey, { windowFrames, planeFrames });
-    const window = document.createElement('div');
-    window.className = 'stf__cut';
+    const poolKey = `${width}x${height}`;
+    const pool = cutWindowsPool.get(poolKey) ?? [];
+    const window = pool.pop() ?? document.createElement('div');
+    cutWindowsPool.set(poolKey, pool);
+    const plane = window.firstElementChild instanceof HTMLElement
+        ? window.firstElementChild : document.createElement('div');
+    window.remove(); plane.remove();
+    window.replaceChildren(plane);
+    window.className = 'stf__cut'; window.dataset.cutKey = poolKey;
     window.style.cssText = `position: absolute; left: 0; top: 0; width: ${reach}px; height: ${reach}px; overflow: hidden; ` +
-        `transform-origin: 0 0; pointer-events: none; transform: ${windowFrames.at(-1)!.transform};`;
-    const plane = document.createElement('div');
+        `transform-origin: 0 0; pointer-events: none; contain: layout paint; will-change: transform; ` +
+        `transform: ${windowFrames.at(-1)!.transform};`;
     plane.className = 'stf__cut-plane';
+    plane.replaceChildren();
     plane.style.cssText = `position: absolute; left: 0; top: 0; width: ${width}px; height: ${height}px; ` +
-        `transform-origin: 0 0; transform: ${planeFrames.at(-1)!.transform};`;
+        `transform-origin: 0 0; contain: layout paint; will-change: transform; transform: ${planeFrames.at(-1)!.transform};`;
     // moveBefore keeps the snapshot frames' documents (appending them would reload them); it moves
     // only between connected nodes, so the window goes in first.
     const children = [...element.childNodes];
@@ -274,6 +293,7 @@ export abstract class Render {
     /** dr-reader: the flip the compositor is playing (playOnCompositor), and extra recorded elements. */
     private compositor: { animations: Animation[]; onAnimateEnd: AnimationSuccessAction } | null = null;
     private readonly tracked = new Set<HTMLElement>();
+    private readonly cutWindows: HTMLElement[] = [];
 
     /**
      * Safari browser definitions for resolving a bug with a css property clip-area
@@ -373,6 +393,21 @@ export abstract class Render {
         this.compositor = null;
         // The elements' own styles already hold the landing pose (see playOnCompositor).
         for (const animation of compositor?.animations ?? []) animation.cancel();
+    }
+
+    /** Return empty cut surfaces to the cross-turn pool before PageFlip removes its host. */
+    public dispose(): void {
+        this.stop();
+        for (const window of this.cutWindows.splice(0)) {
+            const key = window.dataset.cutKey;
+            const plane = window.firstElementChild;
+            plane?.replaceChildren();
+            window.remove();
+            if (!key || !plane) continue;
+            const pool = cutWindowsPool.get(key) ?? [];
+            pool.push(window);
+            cutWindowsPool.set(key, pool);
+        }
     }
 
     /**
@@ -547,6 +582,7 @@ export abstract class Render {
             if (!('clipPath' in track.keyframes[0])) continue;
             const cut = cutWindows(track.element, track.keyframes);
             if (!cut) continue;
+            this.cutWindows.push(cut.window);
             tracks.push({ element: cut.window, keyframes: cut.windowFrames }, { element: cut.plane, keyframes: cut.planeFrames });
             for (const keyframe of track.keyframes) delete keyframe.clipPath;
             if (Object.keys(track.keyframes[0]).every(key => key === 'offset')) tracks.splice(tracks.indexOf(track), 1);

@@ -10,17 +10,18 @@
 </div>
 <script type="module">
 import { ReaderMotion } from '../web/motion.ts';
+import { prewarmPageImages } from '../web/page-images.ts';
 const host = document.getElementById('page-surface'), frame = document.getElementById('book-frame');
 const load = html => new Promise(resolve => { frame.onload = resolve; frame.srcdoc = html; });
 let photos = [];
 const paragraph = '阅读是一段安静的时光。纸页翻过时，光线在纸面上缓缓移动，文字随纸张一起弯曲又展平。这是一段用来衡量翻页流畅度的原创测试文字，排满整页，让每一帧都需要真实的绘制工作。';
-const book = (width, columns) => `<style>html{overflow:hidden;background:#fffaf3}body{margin:0;width:${width * 3}px;height:860px;columns:${columns * 3};column-gap:88px;padding:44px;box-sizing:border-box;color:#37352f;font:19px/1.9 'Microsoft YaHei'}p{margin:0 0 1em;text-align:justify}</style>${Array.from({ length: 60 }, (_, i) => `<p>${paragraph}</p>${photos.length && i % 2 === 0 ? `<img src="${photos[(i / 2) % photos.length]}" style="display:block;width:100%;height:420px;object-fit:cover;break-inside:avoid">` : ''}`).join('')}`;
+const book = (width, columns) => `<style>html{overflow:hidden;background:#fffaf3}body{margin:0;width:${width * 12}px;height:860px;columns:${columns * 12};column-gap:88px;padding:44px;box-sizing:border-box;color:#37352f;font:19px/1.9 'Microsoft YaHei'}p{margin:0 0 1em;text-align:justify}</style>${Array.from({ length: 120 }, (_, i) => `<p>${paragraph}</p>${photos.length && i % 2 === 0 ? `<img src="${photos[(i / 2) % photos.length]}" style="display:block;width:100%;height:420px;object-fit:cover;break-inside:avoid">` : ''}`).join('')}`;
 
 /**
  * One turn. User-timing marks bound the moving phase in the trace (scripts/bench-page-turn.ts);
  * a MutationObserver sets them, so the benchmark itself asks for no animation frames.
  */
-async function measure(motion, effect, direction, spread, width) {
+async function measure(motion, effect, direction, spread, width, start = direction > 0 ? 0 : width) {
   let moving = false, startedAt = 0;
   // ?busy=N blocks the main thread for N ms every 50 ms while the sheet moves, like the app's own
   // work during a turn (laying out the next chapter, reporting progress, garbage collection).
@@ -36,9 +37,9 @@ async function measure(motion, effect, direction, spread, width) {
   });
   observer.observe(host, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
   const doc = frame.contentDocument;
-  doc.defaultView.scrollTo(direction > 0 ? 0 : width, 0);
+  doc.defaultView.scrollTo(start, 0);
   const t0 = performance.now();
-  await motion.change(host, effect, 700, direction, () => doc.defaultView.scrollTo(direction > 0 ? width : 0, 0), false, 'bottom', spread);
+  await motion.change(host, effect, 700, direction, () => doc.defaultView.scrollTo(start + direction * width, 0), false, 'bottom', spread);
   const total = performance.now() - t0;
   if (moving) performance.mark('turn-end');
   clearInterval(blocker);
@@ -71,13 +72,27 @@ try {
     .observe({ type: 'long-animation-frame', buffered: false });
   // ?single=W runs only a single page W px wide (frame captures).
   const only = Number(new URLSearchParams(location.search).get('single') ?? 0);
-  for (const [name, spread, width] of only ? [['single', false, only]] : [['single', false, 900], ['spread', true, 1500]]) {
+  const sequence = new URLSearchParams(location.search).get('sequence') === '1';
+  for (const [name, spread, width] of sequence ? [['sequence', false, 900]]
+    : only ? [['single', false, only]] : [['single', false, 900], ['spread', true, 1500]]) {
     host.style.width = `${width}px`;
     await load(book(width, spread ? 2 : 1));
     await frame.contentDocument.fonts.ready;
+    await prewarmPageImages(frame.contentDocument);
     if (new URLSearchParams(location.search).get('warm') === '1') {
       motion.prepare(host, 'turn', name, spread);
       while (motion.standby?.pool.length !== (spread ? 5 : 4)) await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    if (sequence) {
+      motion.prepare(host, 'turn', name, spread);
+      while (motion.standby?.pool.length !== (spread ? 5 : 4)) await new Promise(resolve => setTimeout(resolve, 10));
+      for (let page = 0; page < 8; page++) {
+        longFrames.length = 0;
+        const measured = await measure(motion, 'turn', 1, spread, width, page * width);
+        results[`${name}-${page + 1}`] = { longFrames: longFrames.length,
+          startMs: Math.round(measured.startMs), turnMs: Math.round(measured.total) };
+      }
+      continue;
     }
     for (const direction of [1, -1]) {
       let totals = 0, starts = 0;

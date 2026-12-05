@@ -3086,8 +3086,8 @@ body[data-animations="false"] :is(.reader-toolbar, .corner-button) { transition:
 
 /* Snapshot frames keep real EPUB layout and allow both sheets to move concurrently. */
 .page-motion, .page-motion-standby { position: absolute; inset: 0; z-index: 8; overflow: hidden; pointer-events: none; isolation: isolate; perspective: 1600px; }
-.motion-page { position: absolute; inset: 0; background: var(--reading-paper, var(--paper)); }
-.motion-page iframe { display: block; border: 0; width: 100%; height: 100%; pointer-events: none; }
+.motion-page { position: absolute; inset: 0; background: var(--reading-paper, var(--paper)); contain: layout paint; }
+.motion-page iframe { display: block; border: 0; width: 100%; height: 100%; pointer-events: none; contain: strict; }
 /* Resident copies for interruptible slides and covers (page-strip.ts); only shown mid-turn. */
 .motion-strip { position: absolute; inset: 0; z-index: 8; overflow: hidden; pointer-events: none; visibility: hidden; }
 .motion-strip.active { visibility: visible; }
@@ -3102,6 +3102,12 @@ body > .page-surface { max-width: none; }
 /* z-index 0 keeps the engine under the old snapshot pane until that pane is removed. */
 .stpageflip-host { position: absolute; inset: 0; z-index: 0; width: 100%; height: 100%; overflow: hidden; transform: none !important; }
 .stpageflip-host .stf__item { transform-style: flat; }
+.stpageflip-host :is(.stf__outerShadowClip, .stf__outerShadow, .stf__innerShadow,
+  .stf__hardShadow, .stf__hardInnerShadow) { contain: layout paint; will-change: transform; }
+.stpageflip-host .stf__shadowTone { will-change: opacity; }
+.stpageflip-host .motion-page iframe,
+.fold-uncovered .motion-page iframe,
+.fold-cell .motion-page iframe { will-change: transform; }
 .stpageflip-host .stf__wrapper { position: relative; width: 100%; height: 100%; }
 .stpageflip-page {
   /* Keep snapshot iframes laid out while StPageFlip switches its active

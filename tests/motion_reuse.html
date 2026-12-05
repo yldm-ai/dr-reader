@@ -11,6 +11,7 @@ import { ReaderMotion, poolSize } from '../web/motion.ts';
 import { motionPerformance } from '../web/motion-performance.ts';
 import { foldFrames } from '../web/fold-turn.ts';
 import { planFold } from '../web/fold-planner.ts';
+import { cutWindowPoolStats } from '../web/vendor/page-flip/Render/Render.ts';
 const host = document.getElementById('page-surface'), frame = document.getElementById('book-frame');
 const check = (value, message) => { if (!value) throw Error(message); };
 const until = async predicate => {
@@ -76,11 +77,15 @@ try {
     const documents = new Set([...host.querySelectorAll('.page-motion-standby iframe, .motion-reservoir iframe')].map(copy => copy.contentDocument));
     for (const direction of [1,-1]) for (const corner of ['top','bottom']) {
       const first = await turn(effect, direction, spread, corner);
+      const firstPool = cutWindowPoolStats();
       const second = await turn(effect, direction, spread, corner);
+      const secondPool = cutWindowPoolStats();
       const stats = motionPerformance().at(-1);
       check(stats.snapshots === 0 && stats.poolHits === poolSize(effect, spread) + 1,
         `${key}: warm turns must reuse all documents (${JSON.stringify(stats)})`);
       check(stats.keyframesCached, `${key} ${direction} ${corner}: the second turn must reuse geometry`);
+      check(firstPool.windows===secondPool.windows&&secondPool.dirty===0,
+        `${key} ${direction} ${corner}: consecutive turns must recycle clean cut surfaces (${JSON.stringify({firstPool,secondPool})})`);
       if (JSON.stringify(first) !== JSON.stringify(second)) {
         const at = first.findIndex((value, index) => JSON.stringify(value) !== JSON.stringify(second[index]));
         const a = first[at], b = second[at];

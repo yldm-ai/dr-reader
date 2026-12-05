@@ -55,9 +55,11 @@ export type Orientation = (typeof Orientation)[keyof typeof Orientation];
 
 /** dr-reader: the render loop's frame interval at 60 Hz; compositor samples are this far apart. */
 const FRAME_INTERVAL = 1000 / 60;
-type RecordedPlayback = { signature: string; samples: Map<string, string>[][]; classes: string[] };
+type RecordedPlayback = { signature: string; styles: string[]; classes: string[];
+    tracks: { index: number; keyframes: Keyframe[] }[] };
 // Geometry/style recipes only. DOM nodes and publication contents must never enter this cache.
 const playbacks = new Map<string, RecordedPlayback>();
+const windowPlans = new Map<string, { windowFrames: Keyframe[]; planeFrames: Keyframe[] }>();
 /** dr-reader: properties the compositor animates, with their Web Animations keyframe names. */
 const ANIMATED = new Map([
     ['transform', 'transform'],
@@ -143,9 +145,11 @@ function cutWindows(element: HTMLElement, keyframes: Keyframe[]):
         (Math.abs(a.x) < slack && Math.abs(b.x) < slack) || (Math.abs(a.x - width) < slack && Math.abs(b.x - width) < slack) ||
         (Math.abs(a.y) < slack && Math.abs(b.y) < slack) || (Math.abs(a.y - height) < slack && Math.abs(b.y - height) < slack);
     const px = (value: number) => `${value.toFixed(3)}px`;
-    const windowFrames: Keyframe[] = [], planeFrames: Keyframe[] = [];
+    const planKey = JSON.stringify([width, height, keyframes.map(frame => [frame.offset, frame.clipPath])]);
+    const cached = windowPlans.get(planKey);
+    const windowFrames: Keyframe[] = cached?.windowFrames ?? [], planeFrames: Keyframe[] = cached?.planeFrames ?? [];
     let angle = 0;
-    for (const keyframe of keyframes) {
+    if (!cached) for (const keyframe of keyframes) {
         const body = /^polygon\((.*)\)$/.exec(String(keyframe.clipPath))?.[1];
         if (!body) return null;
         const points = body.split(/,\s*/).map(pair => {
@@ -190,6 +194,7 @@ function cutWindows(element: HTMLElement, keyframes: Keyframe[]):
         planeFrames.push({ offset: keyframe.offset,
             transform: `translate(0px, ${px(reach / 2)}) rotate(${(-angle).toFixed(6)}rad) translate(${px(-through.x)}, ${px(-through.y)})` });
     }
+    if (!cached) windowPlans.set(planKey, { windowFrames, planeFrames });
     const window = document.createElement('div');
     window.className = 'stf__cut';
     window.style.cssText = `position: absolute; left: 0; top: 0; width: ${reach}px; height: ${reach}px; overflow: hidden; ` +
@@ -483,9 +488,7 @@ export abstract class Render {
             // Advance the engine model once so its completion callback sees the same final state.
             frames.at(-1)!();
             this.drawFrame();
-            for (const styles of cached!.samples) samples.push(new Map(nodes.map((node, index) => [node, styles[index]])));
-            const last = samples.at(-1)!;
-            for (const [element, style] of last) element.style.cssText = [...style].map(([name, value]) => `${name}:${value}`).join(';');
+            nodes.forEach((node, index) => { node.style.cssText = cached!.styles[index]; });
             nodes.forEach((node, index) => { node.className = cached!.classes[index]; });
             playbacks.delete(key); playbacks.set(key, cached!);
         } else for (let i = 0; i < count; i++) {
@@ -496,16 +499,12 @@ export abstract class Render {
             samples.push(sample);
         }
 
-        if (this.playbackKey && !this.playbackCacheHit) {
-            // Store in stable identity order, independently of shadow reparenting during drawing.
-            playbacks.set(key, { signature, classes: nodes.map(node => node.className),
-                samples: samples.map(sample => nodes.map(node => sample.get(node) ?? new Map())) });
-            if (playbacks.size > 24) playbacks.delete(playbacks.keys().next().value!);
-        }
-
         const tracks: { element: HTMLElement; keyframes: Keyframe[]; hidden?: string }[] = [];
         const elements = new Set(samples.flatMap(sample => [...sample.keys()]));
-        for (const element of elements) {
+        if (this.playbackCacheHit) tracks.push(...cached!.tracks.map(track => ({
+            element: nodes[track.index], keyframes: track.keyframes.map(frame => ({ ...frame })),
+        })));
+        else for (const element of elements) {
             const styles = samples.map(sample => sample.get(element) ?? new Map<string, string>());
             const names = new Set(styles.flatMap(style => [...style.keys()]));
             const moving: string[] = [];
@@ -531,6 +530,15 @@ export abstract class Render {
             // corner leaving an edge) with their last vertex, which does not change their shape.
             if (moving.includes('clip-path') && !padPolygons(keyframes)) return false;
             tracks.push({ element, keyframes });
+        }
+
+        if (this.playbackKey && !this.playbackCacheHit) {
+            // Cache final, validated tracks as well as the model's resting styles. A cache hit no
+            // longer rebuilds thousands of Maps or derives tracks and cut geometry from scratch.
+            playbacks.set(key, { signature, styles: nodes.map(node => node.style.cssText),
+                classes: nodes.map(node => node.className), tracks: tracks.map(track => ({
+                    index: nodes.indexOf(track.element), keyframes: track.keyframes.map(frame => ({ ...frame })),
+                })) });
         }
 
         // dr-reader: cuts become windows turned with transforms (see cutWindows), so the whole flip

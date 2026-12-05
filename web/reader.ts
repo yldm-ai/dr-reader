@@ -17,6 +17,7 @@ import { QuickMenus } from "./reader-quick-menus.ts";
 import { sameReading } from "./settings-state.ts";
 import { pageMargins, pageClickDirection, pageCorner } from "./reading-layout.ts";
 import { ChapterCache } from "./chapter-cache.ts";
+import { preparePageImages } from "./page-images.ts";
 import { icon } from "./icons.ts";
 import { OverlayScrollbar } from "./scrollbar.ts";
 import { ColorPicker } from "./color-picker.ts";
@@ -146,6 +147,8 @@ export class Reader {
   tocCursorRevision = 0;
   tapStart: { x: number; y: number; time: number; selected: boolean } | null = null;
   saveTimer?: Timer;
+  reflowAfterMotion = false;
+  reportAfterMotion = false;
   tapTimer?: Timer;
   selectionTimer?: Timer;
   reflowTimer?: Timer;
@@ -1101,6 +1104,7 @@ export class Reader {
     this.refreshAnnotations();
     this.apply(this.settings);
     await doc.fonts?.ready;
+    await preparePageImages(doc);
     await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
     if (doc !== this.doc) return;
     // apply() above scheduled a reflow for this document; the measurement below supersedes it.
@@ -1115,6 +1119,7 @@ export class Reader {
     this.reflowing = false;
     $("reader-loading").hidden = true;
     this.report();
+    this.prepareMotion();
   }
 
   refreshAnnotations() {
@@ -1555,6 +1560,16 @@ export class Reader {
       // Loading restores its own anchor after fonts/layout are ready. An old resize timer
       // must not consume that anchor in the outgoing document.
       if (doc !== this.doc || generation !== this.generation || this.loading || $("app").hidden) return;
+      if (this.motion.busy) {
+        if (!this.reflowAfterMotion) {
+          this.reflowAfterMotion = true;
+          void this.motion.finished().then(() => {
+            this.reflowAfterMotion = false;
+            if (doc === this.doc && generation === this.generation) this.reflow();
+          });
+        }
+        return;
+      }
       if (this.layoutViewport !== `${this.doc.defaultView!.innerWidth}x${this.doc.defaultView!.innerHeight}`) {
         this.appliedReading = null; this.apply({ reading: this.settings, application: this.appSettings }); return;
       }
@@ -1570,6 +1585,19 @@ export class Reader {
   scrolled() {
     this.hideSelection();
     if (this.loading || this.reflowing) return;
+    if (this.motion.busy) {
+      if (!this.reportAfterMotion) {
+        const doc = this.doc, generation = this.generation;
+        this.reportAfterMotion = true;
+        void this.motion.finished().then(() => {
+          this.reportAfterMotion = false;
+          if (doc === this.doc && generation === this.generation && !this.loading) {
+            if (this.motion.busy) this.scrolled(); else this.report();
+          }
+        });
+      }
+      return;
+    }
     this.report();
   }
 
@@ -1609,7 +1637,10 @@ export class Reader {
 
   async flush() {
     clearTimeout(this.saveTimer);
+    let waited = false;
+    while (this.motion.busy) { waited = true; await this.motion.finished(); }
     if (!this.book || !this.doc || this.loading) return;
+    if (waited) { this.report(); clearTimeout(this.saveTimer); }
     const id = this.book.id;
     const position = { chapter: this.chapter, ratio: this.ratio };
     try {

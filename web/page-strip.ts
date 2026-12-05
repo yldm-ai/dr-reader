@@ -1,4 +1,5 @@
 import { copyHighlights } from './highlight-copy.ts';
+import { preparePageImages } from './page-images.ts';
 
 /**
  * Stiffness of the critically damped spring pages follow, as ω times the turn's duration. A spring
@@ -119,13 +120,14 @@ export class PageStrip {
     const html = '<!doctype html>' + doc.documentElement.outerHTML;
     this.loading = Promise.all(this.slots.map(slot => new Promise<void>(resolve => {
       slot.ready = false;
-      const timer = setTimeout(resolve, 1500);
+      const timer = setTimeout(resolve, 15000);
       const done = () => { clearTimeout(timer); resolve(); };
       slot.frame.onerror = done;
       slot.frame.onload = async () => {
         const target = slot.frame.contentDocument;
         if (!target || this.key !== key) { done(); return; }
         await target.fonts.ready;
+        await preparePageImages(target, undefined, true);
         if (this.key !== key) { done(); return; }
         copyHighlights(doc, target);
         slot.ready = true;

@@ -2,6 +2,8 @@ import { copyHighlights } from './highlight-copy.ts';
 import { PAGE_EASING, PageStrip } from './page-strip.ts';
 import { MotionTiming } from './motion-performance.ts';
 import { planFold } from './fold-planner.ts';
+import { preparePageImages } from './page-images.ts';
+import { PageReservoir } from './page-reservoir.ts';
 
 /** A loaded copy of the page on show, kept so the next transition can cover the live page at once. */
 type Standby = {
@@ -39,13 +41,19 @@ type Transition = {
   frame: HTMLIFrameElement;
   visibility: string;
   animations: Animation[];
+  moving?: Animation[];
   cleaned: boolean;
   disposeFlip?: () => void;
   pool?: Pool;
   revision: number;
   key: string;
   timing: MotionTiming;
+  release?: () => void;
 };
+
+// Geometry is independent of publication content. Share foreground and background preparation,
+// and retain every encountered recipe for this session instead of evicting useful sizes/speeds.
+const poses = new Map<string, { parts: Part[]; reveal: Point[] | null }[]>();
 
 /** Distance (CSS px) over which the spread spine fades as a soft flap's corner reaches it. */
 const SPINE_FADE = 36;
@@ -184,16 +192,27 @@ export class ReaderMotion {
   private poolSize = 0;
   private readonly origins = new WeakMap<Document, Document>();
   private readonly paneDocuments = new WeakMap<HTMLDivElement, Document>();
-  private readonly poses = new Map<string, { parts: Part[]; reveal: Point[] | null }[]>();
+  private readonly poses = poses;
+  private completion: Promise<void> = Promise.resolve();
+  private geometryOnly = false;
+  private geometryTimer = 0;
+  private geometryWarmer?: ReaderMotion;
+  private geometryHost?: HTMLDivElement;
+  private preparation?: { effect: string; spread: boolean; duration: number };
+  private readonly warmed = new Set<string>();
+  private readonly reservoir = new PageReservoir();
+  private lastDirection = 1;
 
   /** Wheel input keeps every page transition, speeding up when more turns are waiting. */
   setSpeed(speed: number) {
     this.speed = speed;
     this.strip.setSpeed(speed);
-    for (const animation of this.active?.animations ?? []) animation.updatePlaybackRate(speed);
+    for (const animation of new Set([...(this.active?.animations ?? []), ...(this.active?.moving ?? [])]))
+      animation.updatePlaybackRate(speed);
   }
 
-  async finished() { await this.strip.finished(); }
+  get busy(): boolean { return this.active !== null || this.strip.active; }
+  async finished() { await Promise.all([this.strip.finished(), this.completion]); }
 
   setAllowed(value: boolean) { this.allowed = value; if (!value) this.cancel(); }
   enabled(effect: string) { return this.allowed && effect !== 'none'; }
@@ -207,7 +226,13 @@ export class ReaderMotion {
     const size = poolSize(effect, spread);
     const changed = key !== this.motionKey || size !== this.poolSize;
     if (key !== this.motionKey || size !== this.poolSize || effect === 'none' || !this.allowed) this.dropStandby();
+    if (changed || effect === 'none' || !this.allowed) this.reservoir.clear();
     this.motionKey = key; this.surface = element; this.poolSize = size;
+    this.preparation = this.allowed && effect.startsWith('turn') ? { effect, spread, duration } : undefined;
+    if (changed || !this.preparation) this.stopGeometryPreparation();
+    if (this.preparation && effect !== 'turn-fold' && effect !== 'turn-fold-edge') this.scheduleGeometryPreparation();
+    if (frame?.contentDocument && this.allowed && effect !== 'none') void preparePageImages(frame.contentDocument);
+    if (frame && this.allowed && effect.startsWith('turn')) this.preparePageReserve(frame);
     if (changed && frame && this.allowed && (effect === 'turn-fold' || effect === 'turn-fold-edge')) {
       const width = frame.clientWidth / (spread ? 2 : 1), height = frame.clientHeight;
       void idle().then(() => {
@@ -226,13 +251,87 @@ export class ReaderMotion {
   private cleanup(transaction: Transition) {
     if (transaction.cleaned) return;
     transaction.cleaned = true;
-    for (const animation of transaction.animations) animation.cancel();
+    for (const animation of new Set([...transaction.animations, ...(transaction.moving ?? [])])) animation.cancel();
     // Preserve connected iframe documents BEFORE the engine removes its page shells.
     this.recycle(transaction);
     transaction.disposeFlip?.();
     transaction.overlay.remove();
     transaction.frame.style.visibility = transaction.visibility;
     if (this.active === transaction) this.active = null;
+    transaction.release?.();
+    if (!this.geometryOnly && !transaction.controller.signal.aborted && this.allowed &&
+      transaction.key === this.motionKey && transaction.revision === this.revision) {
+      this.scheduleGeometryPreparation(); this.preparePageReserve(transaction.frame);
+    }
+  }
+
+  private preparePageReserve(frame: HTMLIFrameElement): void {
+    if (this.geometryOnly || !this.surface || !this.preparation || !this.allowed) return;
+    this.reservoir.prepare(this.surface, frame, this.motionKey, this.poolSize + 1,
+      (source, parent, signal, shown) => this.snapshot(source, parent, signal, shown), () => this.busy, this.lastDirection);
+  }
+
+  private stopGeometryPreparation(): void {
+    clearTimeout(this.geometryTimer);
+    this.geometryWarmer?.cancel(); this.geometryWarmer = undefined;
+    this.geometryHost?.remove(); this.geometryHost = undefined;
+  }
+
+  private scheduleGeometryPreparation(): void {
+    clearTimeout(this.geometryTimer);
+    if (this.geometryOnly || !this.preparation || !['turn', 'turn-hard'].includes(this.preparation.effect)) return;
+    this.geometryTimer = window.setTimeout(() => { void this.prepareGeometry(); }, 100);
+  }
+
+  /** Pre-record all four click-turn recipes on blank documents, never scrolling the live book. */
+  private async prepareGeometry(): Promise<void> {
+    const surface = this.surface, settings = this.preparation;
+    if (!surface || !settings || this.busy || this.geometryHost || !surface.isConnected) return;
+    const width = surface.clientWidth, height = surface.clientHeight;
+    const key = JSON.stringify([width, height, settings, devicePixelRatio]);
+    if (this.warmed.has(key)) return;
+    const host = document.createElement('div');
+    host.style.cssText = `position:absolute;inset:0;opacity:0;pointer-events:none;overflow:hidden;`;
+    host.setAttribute('aria-hidden', 'true'); surface.append(host); this.geometryHost = host;
+    // Shadow isolation keeps these invisible engine shells out of reader queries and observers.
+    const shadow = host.attachShadow({ mode: 'closed' });
+    const warmer = new ReaderMotion(); warmer.geometryOnly = true; this.geometryWarmer = warmer;
+    try {
+      await import('./vendor/page-flip/PageFlip.ts');
+      if (this.geometryHost !== host) return;
+      for (const sheet of document.styleSheets) {
+        if (sheet.href) {
+          const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = sheet.href; shadow.append(link);
+          await new Promise<void>(resolve => { link.onload = () => resolve(); link.onerror = () => resolve(); });
+        } else {
+          const style = document.createElement('style');
+          try { style.textContent = [...sheet.cssRules].map(rule => rule.cssText).join('\n'); } catch { continue; }
+          shadow.append(style);
+        }
+      }
+      if (this.geometryHost !== host) return;
+      const stage = document.createElement('div'); stage.className = 'page-surface';
+      stage.style.cssText = `position:relative;width:${width}px;height:${height}px;max-width:none`;
+      const frame = document.createElement('iframe'); frame.id = 'book-frame';
+      frame.setAttribute('sandbox', 'allow-same-origin'); frame.style.cssText = 'width:100%;height:100%;border:0';
+      stage.append(frame); shadow.append(stage);
+      await new Promise<void>(resolve => {
+        frame.onload = () => resolve();
+        frame.srcdoc = `<style>html{overflow:hidden}body{margin:0;width:${width * 3}px;height:${height}px}</style>`;
+      });
+      for (const direction of [1, -1]) for (const corner of ['top', 'bottom'] as const) {
+        await idle();
+        if (this.geometryHost !== host || this.busy || !host.isConnected) return;
+        frame.contentWindow!.scrollTo(direction > 0 ? 0 : width, 0);
+        await warmer.change(stage, settings.effect, settings.duration, direction,
+          () => frame.contentWindow!.scrollTo(direction > 0 ? width : 0, 0), false, corner, settings.spread);
+      }
+      this.warmed.add(key);
+    } catch { /* Preparation is optional; foreground turns retain their normal fallback. */ }
+    finally {
+      warmer.cancel(); host.remove();
+      if (this.geometryHost === host) { this.geometryHost = undefined; this.geometryWarmer = undefined; }
+    }
   }
 
   private recycle(transaction: Transition): void {
@@ -246,8 +345,14 @@ export class ReaderMotion {
     this.surface.append(overlay);
     const recovered: HTMLDivElement[] = [];
     for (const pane of transaction.overlay.querySelectorAll<HTMLDivElement>('.motion-page')) {
-      if (recovered.length >= this.poolSize + 1 || this.paneDocuments.get(pane) !== doc) continue;
+      if (this.paneDocuments.get(pane) !== doc) continue;
       try {
+        const source = pane.querySelector('iframe')!.contentWindow!;
+        const x = source.scrollX, y = source.scrollY;
+        if (recovered.length >= this.poolSize + 1 && this.reservoir.matches(doc, this.motionKey)) {
+          this.reservoir.retain(pane, x, y);
+          continue;
+        }
         overlay.moveBefore(pane, null);
         pane.style.cssText = 'visibility: hidden';
         pane.querySelector('iframe')!.style.cssText = '';
@@ -343,7 +448,15 @@ export class ReaderMotion {
     const pool = transaction.pool, from = source.contentWindow;
     // The live frame qualifies only if the turn stayed in the chapter the copies were made of.
     const same = source !== transaction.frame || source.contentDocument === pool?.doc;
-    const pane = same && from && 'moveBefore' in Element.prototype ? pool?.panes.pop() : undefined;
+    const origin = source.contentDocument && (this.origins.get(source.contentDocument) ?? source.contentDocument);
+    const reserved = origin && this.reservoir.matches(origin, this.motionKey) && from
+      ? this.reservoir.take(from.scrollX, from.scrollY) : undefined;
+    const matched = pool?.panes.findIndex(pane => {
+      const view = pane.querySelector('iframe')!.contentWindow!;
+      return from && Math.abs(view.scrollX - from.scrollX) < .5 && Math.abs(view.scrollY - from.scrollY) < .5;
+    }) ?? -1;
+    const pane = reserved || (same && from && 'moveBefore' in Element.prototype
+      ? matched >= 0 ? pool!.panes.splice(matched, 1)[0] : pool?.panes.pop() : undefined);
     if (pane) {
       try {
         pane.style.visibility = shown ? 'visible' : 'hidden';
@@ -354,13 +467,16 @@ export class ReaderMotion {
         pane.querySelector('iframe')!.contentWindow!.scrollTo(from!.scrollX, from!.scrollY);
         parent.moveBefore(pane, null);
         transaction.timing.record.poolHits++;
+        if (reserved) transaction.timing.record.positionCacheHits++;
         return pane;
       } catch { pane.remove(); }
     }
     transaction.timing.record.snapshots++;
     return this.snapshot(source, parent, signal, shown);
   }
-  cancel() {
+  cancel(preservePages = false) {
+    if (!this.geometryOnly) this.stopGeometryPreparation();
+    if (preservePages) this.reservoir.stop(); else this.reservoir.clear();
     this.dropStandby();
     this.revision++;
     this.strip.reset();
@@ -392,7 +508,7 @@ export class ReaderMotion {
         }
       };
       const abort = () => finish(new DOMException('Animation canceled', 'AbortError'));
-      const timer = setTimeout(() => finish(new DOMException('Page snapshot timed out', 'SnapshotError')), 1800);
+      const timer = setTimeout(() => finish(new DOMException('Page snapshot timed out', 'SnapshotError')), 15000);
       signal.addEventListener('abort', abort, { once: true });
       frame.onerror = () => finish(new DOMException('Page snapshot failed', 'SnapshotError'));
       frame.onload = async () => {
@@ -401,6 +517,8 @@ export class ReaderMotion {
         this.origins.set(target, this.origins.get(doc) ?? doc);
         try {
           await target.fonts.ready;
+          target.defaultView!.scrollTo(x, y);
+          await preparePageImages(target, signal, true);
           if (signal.aborted) return abort();
           target.defaultView!.scrollTo(x, y);
           copyHighlights(doc, target);
@@ -676,7 +794,6 @@ export class ReaderMotion {
         const cached = render.playbackCacheHit ? this.poses.get(cacheKey) : undefined;
         if (!render.playbackCacheHit && render.getAnimations().length) {
           this.poses.set(cacheKey, samples);
-          if (this.poses.size > 24) this.poses.delete(this.poses.keys().next().value!);
         }
         transaction.timing.record.keyframesCached = render.playbackCacheHit;
         transaction.timing.stage('keyframesReady');
@@ -708,12 +825,21 @@ export class ReaderMotion {
         finish();
       });
       if (ahead) flip.flipNext(corner); else flip.flipPrev(corner);
-      transaction.timing.stage('animationScheduled');
-      requestAnimationFrame(() => { if (!signal.aborted) transaction.timing.stage('firstAnimationFrame'); });
       // The resting spread of an uncurl is the previous page. Pose the fully turned
       // first frame now so the paint that reveals the engine still shows the old page.
       if (unturn) { first?.(); render.drawFrame(); }
-      oldPage.style.visibility = 'hidden'; oldPage.style.display = 'none';
+      // A newly created cut window is a new compositor surface, even with cached keyframes.
+      // Pause at the first pose until decoded pictures and those surfaces have been prepared.
+      const moving = [...render.getAnimations(), ...revealing ? [revealing] : []];
+      if (moving.length) {
+        host.dataset.state = 'preparing';
+        void this.startPrepared(transaction, oldPage, moving, spread).then(() => {
+          if (!signal.aborted && !transaction.cleaned) host.dataset.state = 'flipping';
+        }).catch(error => finish(error));
+      } else {
+        oldPage.style.visibility = 'hidden'; oldPage.style.display = 'none';
+        transaction.timing.stage('animationScheduled');
+      }
       if (signal.aborted) onAbort();
     });
     // The landed pages still sit in the engine's layers, resampled and soft. The flat copy of the
@@ -746,6 +872,50 @@ export class ReaderMotion {
     transaction.animations.push(fade);
   }
 
+  /** Prime the real layer tree under an opaque old-page cover, without advancing visible time. */
+  private async startPrepared(transaction: Transition, cover: HTMLDivElement, animations: Animation[], spread: boolean, hideCover = true): Promise<void> {
+    const { overlay, controller, timing } = transaction;
+    transaction.moving = animations;
+    if (this.geometryOnly) {
+      for (const animation of animations) animation.finish();
+      return;
+    }
+    overlay.dataset.playback = 'preparing';
+    for (const animation of animations) { animation.pause(); animation.currentTime = 0; }
+    const priorZ = cover.style.zIndex;
+    const priorVisibility = cover.style.visibility, priorDisplay = cover.style.display;
+    cover.style.zIndex = '100'; cover.style.visibility = 'visible';
+    const spine = spread ? document.createElement('div') : null;
+    if (spine) { spine.className = 'stpageflip-spine'; cover.append(spine); }
+    try {
+      const docs = new Set([...overlay.querySelectorAll('iframe')]
+        .filter(frame => frame.closest<HTMLElement>('.motion-page')?.style.visibility !== 'hidden')
+        .map(frame => frame.contentDocument).filter(doc => !!doc));
+      const ready = await Promise.all([...docs].map(doc => preparePageImages(doc, controller.signal, true)));
+      timing.record.decodedImages = ready.reduce((count, entry) => count + entry.images, 0);
+      timing.stage('imagesReady');
+      // Photograph layers must be exposed to the middle of the fold before visible playback,
+      // rather than uploading/rasterizing their newly uncovered tiles mid-animation.
+      for (const progress of ready.some(entry => entry.visible > 0) ? [.5, 0] : [0]) {
+        for (const animation of animations) animation.currentTime = Number(animation.effect!.getTiming().duration) * progress;
+        if (!document.hidden) await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        if (controller.signal.aborted || transaction.cleaned) throw new DOMException('Page preparation cancelled', 'AbortError');
+      }
+      timing.stage('layersReady');
+      cover.style.visibility = hideCover ? 'hidden' : priorVisibility;
+      cover.style.display = hideCover ? 'none' : priorDisplay;
+      const start = document.timeline.currentTime;
+      for (const animation of animations) {
+        animation.updatePlaybackRate(this.speed);
+        animation.play();
+        animation.startTime = start;
+      }
+      overlay.dataset.playback = 'playing';
+      timing.stage('animationScheduled');
+      requestAnimationFrame(() => { if (!controller.signal.aborted) timing.stage('firstAnimationFrame'); });
+    } finally { cover.style.zIndex = priorZ; spine?.remove(); }
+  }
+
   /**
    * grabfold's fold (web/fold-turn.ts): the sheet folds along the perpendicular bisector of where
    * it was taken and where it is, and its other face is carried over the crease. The sheet's face
@@ -766,7 +936,7 @@ export class ReaderMotion {
     const width = overlay.clientWidth, height = overlay.clientHeight, pageWidth = spread ? width / 2 : width;
     // turnPage receives the duration at the current wheel speed. The keyframes run at speed 1 and the
     // playback rate carries the speed, so a later setSpeed retimes them like the other animations.
-    const time = duration * this.speed;
+    const time = duration;
     const planned = planFold({ width: pageWidth, height, spread, forward, corner, edge, duration: time });
     const plan = await planned.frames;
     if (signal.aborted) throw aborted();
@@ -870,12 +1040,11 @@ export class ReaderMotion {
     }
     for (const animation of animations) animation.updatePlaybackRate(this.speed);
     transaction.animations.push(...animations);
-    transaction.timing.stage('animationScheduled');
-    requestAnimationFrame(() => { if (!signal.aborted) transaction.timing.stage('firstAnimationFrame'); });
     uncoveredCell.style.opacity = cell.style.opacity = shadowCell.style.opacity = '';
     // Arriving, the window now shows the old page and the new one lies under it; otherwise the old
     // page stays where it is as the sheet.
     if (sheet) { sheet.style.visibility = 'visible'; oldPage.style.visibility = 'hidden'; }
+    await this.startPrepared(transaction, oldPage, animations, spread, false);
     await Promise.all(animations.map(animation => animation.finished));
     if (signal.aborted) throw aborted();
     // Landed, the flat copy shows the whole destination over the turning parts (its animation holds
@@ -898,6 +1067,7 @@ export class ReaderMotion {
     let finishLater = false;
     let outcome: 'completed' | 'cancelled' | 'failed' = 'completed';
     try {
+    if (!this.geometryOnly) this.stopGeometryPreparation();
     const animated = this.enabled(effect);
     if (!animated && !retainPage) { await update(); return; }
     const frame = element.querySelector<HTMLIFrameElement>('#book-frame');
@@ -921,7 +1091,8 @@ export class ReaderMotion {
       return;
     }
     const ready = this.takeStandby(frame);
-    this.cancel();
+    this.lastDirection = direction < 0 ? -1 : 1;
+    this.cancel(true);
     const overlay = ready?.overlay ?? document.createElement('div'); overlay.className = `page-motion page-motion-${effect}`;
     // Sliding, covering or fading spreads each carry their own spine (styles.css); page turns keep
     // one spine copy of their own (see below).
@@ -932,6 +1103,7 @@ export class ReaderMotion {
       visibility: frame.style.visibility, animations: [], cleaned: false, pool: ready ? { doc: ready.doc, panes: ready.pool } : undefined,
       revision: this.revision, key: this.motionKey, timing };
     this.active = transaction;
+    this.completion = new Promise(resolve => { transaction.release = resolve; });
     let committed: Promise<void> | undefined;
     const commit = () => committed ??= Promise.resolve().then(update);
     // A spread turn keeps one spine copy above everything it shows: the old snapshot, the turning
@@ -957,8 +1129,8 @@ export class ReaderMotion {
       // Page turns copy the new page straight from the live frame into wherever they show it.
       if (effect.startsWith('turn')) {
         if (effect === 'turn-fold' || effect === 'turn-fold-edge')
-          await this.foldPage(transaction, oldPage, duration / this.speed, direction, corner, spread, effect === 'turn-fold-edge');
-        else await this.turnPage(transaction, oldPage, effect, duration / this.speed, direction, corner, spread);
+          await this.foldPage(transaction, oldPage, duration, direction, corner, spread, effect === 'turn-fold-edge');
+        else await this.turnPage(transaction, oldPage, effect, duration, direction, corner, spread);
         await Promise.all(transaction.animations.map(animation => animation.finished));
         return;
       }
@@ -1002,7 +1174,7 @@ export class ReaderMotion {
       outcome = 'failed';
       throw error;
     } finally {
-      if (!finishLater) timing.finish(outcome);
+      if (!finishLater && !this.geometryOnly) timing.finish(outcome);
     }
   }
 }

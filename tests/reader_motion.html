@@ -409,7 +409,7 @@ try {
       const target = direction > 0 ? start + (spread ? 980 : width) : start - (spread ? 980 : width);
       pending = motion.change(host, effect, 800, direction, () => frame.contentWindow.scrollTo(target, 0), false,
         direction > 0 ? 'bottom' : 'top', spread);
-      await until(() => host.querySelector('.page-motion')?.dataset.fold && host.querySelector('.fold-flap')?.getAnimations().length);
+      await until(() => host.querySelector('.page-motion')?.dataset.playback === 'playing' && host.querySelector('.fold-flap')?.getAnimations().length);
       const overlay = host.querySelector('.page-motion');
       const label = `${effect} ${spread ? 'spread' : 'single'} ${direction}`;
       check(overlay.dataset.fold === (spread ? 'spread' : direction > 0 ? 'single' : 'arriving'), `${label}: wrong fold plan`);
@@ -466,12 +466,12 @@ try {
     'the ready copy must show the page on show without being seen');
   // Copies for the turn's own windows are loaded too, one at a time, kept out of sight.
   await until(() => standby.querySelectorAll(':scope > .motion-page').length === 3);
-  const pooled = [...standby.querySelectorAll(':scope > .motion-page')].slice(1);
+  const pooled = [...standby.querySelectorAll(':scope > .motion-page')].slice(1).concat([...host.querySelectorAll('.motion-reservoir .motion-page')]);
   check(pooled.every(pane => pane.style.visibility === 'hidden'), 'pooled copies must stay hidden until placed');
   // Moving a frame into place must keep its document (moveBefore); a reload would lose this mark.
   for (const pane of pooled) pane.querySelector('iframe').contentWindow.__pooled = true;
   pending = motion.change(host, 'turn-fold', 400, 1, () => frame.contentWindow.scrollTo(600, 0));
-  await until(() => host.querySelector('.page-motion .fold-flap')?.getAnimations().length);
+  await until(() => host.querySelector('.page-motion')?.dataset.playback === 'playing' && host.querySelector('.page-motion .fold-flap')?.getAnimations().length);
   check(host.querySelector('.page-motion') === standby && !host.querySelector('.page-motion-standby'),
     'the turn must take over the ready copy instead of loading another');
   const placed = host.querySelector('.fold-uncovered .motion-page');

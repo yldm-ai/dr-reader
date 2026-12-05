@@ -26,7 +26,7 @@ async function turn(effect, direction, spread, corner) {
   let ended = false, failure;
   const pending = motion.change(host, effect, 400, direction, () => frame.contentWindow.scrollTo(direction > 0 ? 1960 : 0, 0), false, corner, spread)
     .then(() => { ended = true; }, error => { ended = true; failure = error; });
-  await until(() => host.querySelector('.page-motion')?.getAnimations({subtree:true}).length || ended);
+  await until(() => host.querySelector('.page-motion')?.dataset.playback === 'playing' || ended);
   if (failure) throw failure;
   check(!ended, `${effect}: animation must start`);
   const animations = host.querySelector('.page-motion').getAnimations({subtree:true});
@@ -73,7 +73,7 @@ try {
     const key = `${effect}-${spread}`;
     motion.prepare(host, effect, key, spread);
     await until(() => motion.standby?.pool.length === poolSize(effect, spread));
-    const documents = new Set([...host.querySelectorAll('.page-motion-standby iframe')].map(copy => copy.contentDocument));
+    const documents = new Set([...host.querySelectorAll('.page-motion-standby iframe, .motion-reservoir iframe')].map(copy => copy.contentDocument));
     for (const direction of [1,-1]) for (const corner of ['top','bottom']) {
       const first = await turn(effect, direction, spread, corner);
       const second = await turn(effect, direction, spread, corner);
@@ -109,7 +109,7 @@ try {
   // Cross-chapter transitions must not reuse the outgoing chapter's document as the new page.
   motion.prepare(host, 'turn', 'old-chapter', true);
   await until(() => motion.standby?.pool.length === 5);
-  const oldDocuments = new Set([...host.querySelectorAll('.page-motion-standby iframe')].map(copy => copy.contentDocument));
+  const oldDocuments = new Set([...host.querySelectorAll('.page-motion-standby iframe, .motion-reservoir iframe')].map(copy => copy.contentDocument));
   let switched = false;
   const crossing = motion.change(host, 'turn', 400, 1, async () => {
     await load(html.replaceAll('原文与高亮应保留。','新章节正文'));

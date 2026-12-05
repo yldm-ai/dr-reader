@@ -1,0 +1,95 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Photograph turn preparation regression</title>
+<link rel="stylesheet" href="../web/styles.css">
+<pre id="result">RUNNING</pre>
+<div id="page-surface" class="page-surface" style="position:relative;width:600px;height:600px;--reading-paper:#fffaf3">
+  <iframe id="book-frame" sandbox="allow-same-origin" style="width:100%;height:100%;border:0"></iframe>
+</div>
+<script type="module">
+import { ReaderMotion,poolSize } from '../web/motion.ts';
+import { preparePageImages,retainedImageCount } from '../web/page-images.ts';
+import { motionPerformance } from '../web/motion-performance.ts';
+const host=document.getElementById('page-surface'),frame=document.getElementById('book-frame');
+const check=(value,message)=>{if(!value)throw Error(message);};
+const until=async predicate=>{for(let i=0;i<1200;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,10));}throw Error('Image preparation timed out');};
+const load=html=>new Promise(resolve=>{frame.onload=resolve;frame.srcdoc=html;});
+try {
+  const canvas=document.createElement('canvas');canvas.width=2400;canvas.height=3200;
+  const context=canvas.getContext('2d'),gradient=context.createLinearGradient(0,0,2400,3200);
+  gradient.addColorStop(0,'#c35f4a');gradient.addColorStop(.5,'#ebd3a0');gradient.addColorStop(1,'#497c91');
+  context.fillStyle=gradient;context.fillRect(0,0,2400,3200);
+  const imageUrl=URL.createObjectURL(await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.95)));
+  const book=(width,spread)=>`<style>html{overflow:hidden}body{margin:0;display:flex;width:${width*6}px;height:600px;background:#fffaf3;font:20px/1.8 'Microsoft YaHei'}section{flex:0 0 ${spread?width/2:width}px;padding:30px;box-sizing:border-box}img,svg{display:block;width:100%;height:420px;object-fit:contain}::highlight(mark){background:#e8bd6f}</style>${Array.from({length:spread?12:6},(_,i)=>`<section><p>第 ${i+1} 页，原图与文字保持原样。</p>${i===2?`<svg viewBox="0 0 2400 3200"><image href="${imageUrl}" width="2400" height="3200"/></svg>`:`<img loading="lazy" src="${imageUrl}">`}</section>`).join('')}`;
+  await load(book(600,false));
+  const doc=frame.contentDocument,img=doc.images[0],nativeDecode=img.decode.bind(img);
+  let release;const gate=new Promise(resolve=>release=resolve);let ready=false;
+  img.decode=async()=>{await gate;await nativeDecode();};
+  const preparation=preparePageImages(doc).then(()=>ready=true);
+  await new Promise(resolve=>setTimeout(resolve,20));
+  check(!ready,'preparation must await decoded pixels, not merely iframe.onload');
+  const controller=new AbortController();
+  const cancelled=preparePageImages(doc,controller.signal).catch(error=>error.name);
+  controller.abort();check(await cancelled==='AbortError','cancellation must not wait for image decoding');
+  release();await preparation;
+  check(retainedImageCount()===1,'the same photograph, including SVG references, must retain one original bitmap');
+  check(img.naturalWidth===2400&&img.naturalHeight===3200,'original image resolution must be retained');
+  check(!img.style.willChange,'decoding the live page must preserve its rendering hints');
+  await preparePageImages(doc,undefined,true);
+  check(img.style.willChange==='auto','a giant photograph must stay in its page shell instead of becoming a second large texture');
+  const second=document.createElement('iframe');
+  second.srcdoc=`<img src="${imageUrl}">`;
+  document.body.append(second);
+  await new Promise(resolve=>{second.onload=resolve;});
+  let repeatedDecodes=0;
+  second.contentDocument.images[0].decode=async()=>{repeatedDecodes++;};
+  await preparePageImages(second.contentDocument,undefined,true);
+  check(repeatedDecodes===0,'the same picture source must not decode again in a resident page copy');
+  second.remove();
+
+  const motion=new ReaderMotion();
+  motion.prepare(host,'turn','photos',false,400);
+  await until(()=>motion.standby?.pool.length===poolSize('turn',false)&&motion.warmed.size>0);
+  check(frame.contentWindow.scrollX===0&&!motionPerformance().length,'background geometry preparation must not navigate or report fake turns');
+  await until(()=>motion.reservoir.entries.filter(entry=>entry.x===600).length>=3);
+  const warmedDocuments=new Set(motion.reservoir.entries.map(entry=>entry.pane.querySelector('iframe').contentDocument));
+
+  async function turn(effect,spread,direction,width){
+    let ended=false;const pending=motion.change(host,effect,400,direction,()=>frame.contentWindow.scrollTo(direction>0?width:0,0),false,'bottom',spread).then(()=>ended=true);
+    await until(()=>host.querySelector('.page-motion')?.dataset.playback==='playing');
+    check(motion.busy,'complex movement must remain busy until its landing fade ends');
+    let finished=false;const settled=motion.finished().then(()=>finished=true);
+    await Promise.resolve();check(!finished,'finished() must include complex turns, not just the slide strip');
+    const copies=[...host.querySelectorAll('.page-motion iframe')];
+    check(copies.every(copy=>[...copy.contentDocument.images].every(image=>image.complete&&image.naturalWidth===2400)),
+      'all photographs in animation documents must be decoded before visible movement');
+    const reused=copies.some(copy=>warmedDocuments.has(copy.contentDocument));
+    while(!ended){for(const animation of host.querySelector('.page-motion')?.getAnimations({subtree:true})??[])animation.finish();await new Promise(resolve=>setTimeout(resolve,10));}
+    await pending;await settled;
+    const stats=motionPerformance().at(-1);
+    check(stats.decodedImages>0&&stats.stages.imagesReady<=stats.stages.layersReady&&stats.stages.layersReady<=stats.stages.animationScheduled,
+      'image decoding and layer preparation must precede the visible animation clock');
+    check(frame.style.visibility===''&&!host.querySelector('.page-motion'),'landing must restore the selectable live page');
+    return {stats,reused};
+  }
+  const first=await turn('turn',false,1,600);
+  check(first.stats.keyframesCached&&first.stats.positionCacheHits>0&&first.reused,'first click must use pre-recorded geometry and target-position documents');
+  for(const [effect,spread,direction]of [['turn-hard',true,1],['turn-fold',false,1],['turn-fold-edge',true,-1]]){
+    motion.prepare(host,'none','');const width=spread?980:600;host.style.width=width+'px';
+    await load(book(width,spread));frame.contentWindow.scrollTo(direction<0?width:0,0);
+    motion.prepare(host,effect,effect,spread,400);
+    await until(()=>motion.standby?.pool.length===poolSize(effect,spread));
+    await turn(effect,spread,direction,width);
+  }
+  const pending=motion.change(host,'turn-fold',400,1,()=>frame.contentWindow.scrollTo(980,0));
+  await until(()=>host.querySelector('.page-motion')?.dataset.playback==='preparing');
+  motion.cancel();await pending;
+  check(!host.querySelector('.page-motion,.motion-reservoir')&&frame.style.visibility==='',
+    'cancelling during layer preparation must release documents and restore the live page');
+  await load('<img src="data:image/png;base64,broken">');
+  const broken=await preparePageImages(frame.contentDocument);
+  check(broken.failed===1,'a broken illustration must be non-fatal');
+  document.getElementById('result').textContent='PASS: decode barrier, retained full-resolution bitmap, SVG, position cache, background geometry, layer preflight, completion and cancellation';
+  document.documentElement.dataset.result='pass';
+}catch(error){document.getElementById('result').textContent='FAIL\n'+error.stack;document.documentElement.dataset.result='fail';}
+</script>

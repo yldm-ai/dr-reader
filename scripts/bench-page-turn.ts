@@ -1,7 +1,7 @@
 // Soft page turn benchmark: frame intervals while the sheet moves, long animation frames and
 // main-thread time per turn, for a single page and a two-page spread in both directions.
 // Usage: node --experimental-strip-types scripts/bench-page-turn.ts [--throttle 4] [--rounds 5] [--busy 30]
-// (--busy N blocks the main thread N ms every 50 ms while a sheet moves)
+// (--busy N blocks the main thread N ms every 50 ms; --images 1 adds full-resolution JPEGs)
 // GPU compositing stays on (ANGLE/D3D11), as in WebView2, so raster costs are realistic.
 import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
@@ -12,7 +12,7 @@ const option = (name: string, fallback: number) => {
   const index = process.argv.indexOf(`--${name}`);
   return index > 0 ? Number(process.argv[index + 1]) : fallback;
 };
-const throttle = option('throttle', 1), rounds = option('rounds', 5), busy = option('busy', 0), warm = option('warm', 0);
+const throttle = option('throttle', 1), rounds = option('rounds', 5), busy = option('busy', 0), warm = option('warm', 0), photos = option('images', 0);
 const fixture = 'bench_page_turn';
 const edge = process.env.DR_EDGE_PATH || ['C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
   'C:/Program Files/Microsoft/Edge/Application/msedge.exe'].find(existsSync);
@@ -30,7 +30,7 @@ try {
   const metrics = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(m => [m.name, m.value]));
   const before = await metrics();
   await browser.startTracing(page, { categories: ['blink.user_timing', 'benchmark', 'cc', 'viz', 'disabled-by-default-devtools.timeline'] });
-  await page.goto(`http://127.0.0.1:${port}/tests/${fixture}.html?rounds=${rounds}&busy=${busy}&warm=${warm}`);
+  await page.goto(`http://127.0.0.1:${port}/tests/${fixture}.html?rounds=${rounds}&busy=${busy}&warm=${warm}&images=${photos}`);
   await page.waitForSelector('html[data-result]', { timeout: 180000, state: 'attached' });
   const after = await metrics();
   const trace = JSON.parse((await browser.stopTracing()).toString()) as { traceEvents: { name: string; ts: number; dur?: number; ph: string; args?: Record<string, any> }[] };
@@ -72,10 +72,10 @@ try {
   console.log(`renderer: ${renderer}; CPU throttle ${throttle}x; main thread blocked ${busy} ms per 50 ms; ${rounds} rounds per case`);
   const table = await page.evaluate(() => (window as unknown as { benchResult?: object }).benchResult);
   if (table) console.table(table);
-  const timings = await page.evaluate(() => (window as unknown as { drReaderMotionPerformance?: () => { stages: Record<string, number>; snapshots: number; poolHits: number; keyframesCached: boolean }[] }).drReaderMotionPerformance?.());
+  const timings = await page.evaluate(() => (window as unknown as { drReaderMotionPerformance?: () => { stages: Record<string, number>; snapshots: number; poolHits: number; keyframesCached: boolean; decodedImages: number; positionCacheHits: number }[] }).drReaderMotionPerformance?.());
   if (timings?.length) console.table(timings.map(row => ({ coverMs: Math.round(row.stages.coverReady),
     startMs: Math.round(row.stages.animationScheduled), totalMs: Math.round(row.stages.complete),
-    snapshots: row.snapshots, poolHits: row.poolHits, cached: row.keyframesCached })));
+    snapshots: row.snapshots, poolHits: row.poolHits, cached: row.keyframesCached, decodedImages: row.decodedImages, positionHits: row.positionCacheHits })));
   console.log(`main thread over the whole run: script ${ms('ScriptDuration')} ms, style ${ms('RecalcStyleDuration')} ms (${after.RecalcStyleCount - before.RecalcStyleCount} recalcs), layout ${ms('LayoutDuration')} ms (${after.LayoutCount - before.LayoutCount} layouts), tasks ${ms('TaskDuration')} ms`);
 } finally {
   await browser.close();

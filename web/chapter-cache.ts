@@ -1,10 +1,10 @@
-/** Books are immutable by content ID. Keep only a few decoded chapters for back/forward. */
+/** Books are immutable by content ID. Retain fetched chapters throughout the reading session. */
 export class ChapterCache {
   private entries = new Map<string, string>();
   private bytes = 0;
   readonly maxEntries: number;
   readonly maxBytes: number;
-  constructor(maxEntries = 4, maxBytes = 6 * 1024 * 1024) {
+  constructor(maxEntries = Infinity, maxBytes = Infinity) {
     this.maxEntries = maxEntries;
     this.maxBytes = maxBytes;
   }

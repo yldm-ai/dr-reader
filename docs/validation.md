@@ -112,6 +112,15 @@
 
 性能诊断：在应用开发者工具控制台运行 `window.drReaderMotionPerformance()`，取得最近 60 次翻页的结构化记录。`stages` 是相对原始翻页输入的毫秒偏移：`changeStarted` 可看出排队等待，另有 `coverReady`、`committed`、`snapshotsReady`、`keyframesReady`、`animationScheduled`、`firstAnimationFrame`、`landed`、`complete`（依效果适用）。同时记录 `poolHits`、`snapshots`、`keyframesCached` 和完成/取消/失败状态。`firstAnimationFrame` 是提交动画后首次主线程 rAF 回调，不代表 GPU 实际呈现时间；确认显示掉帧仍应使用 Chromium trace。最近一次记录也附在 `performance.getEntriesByName('dr-reader:page-turn')` 的 `detail` 中。记录不含图书标题、正文、笔记或文件路径。
 
+### 图片页与渲染层预热（2026-12-05）
+
+- `page-images.ts` 在章节显示、创建翻页快照和滑动副本之前，等待普通图片及 SVG `<image>` 的实际解码结果。相同图片 URL 在一个阅读会话中只启动一次解码，并用原分辨率 `ImageBitmap` 保留结果；多个当前页、前后页和翻页窗口共享该结果。损坏图片按单张失败处理，不会阻断翻页。视口内且不超过 400 万像素的图片单独提升为合成层；超大原图继续由整页外壳携带，避免第二份巨幅纹理增加 GPU 切换。calibre 的 `src/pyj/read_book/iframe.pyj::content_loaded` 和 `src/pyj/read_book/paged_mode.pyj::fit_images` 同样强调在排版前等待内容就绪；本项目独立实现浏览器图片解码、保留与合成层控制。
+- `page-reservoir.ts` 优先保留当前页及前后最多三页的位置文档，每个命中位置保存 `poolSize + 1` 份可移动副本。`Element.moveBefore` 复用已加载文档和滚动位置，后台任务会在空闲时段按前后方向轮转填充；开始可见翻页时立即中止未完成工作，避免与动画争抢主线程。该设计参考 MIT 项目 grabfold `src/book.ts::RenderPage` 的常驻页面思想，并按本项目横向滚动的 EPUB iframe 独立实现。
+- 软纸和硬纸翻页会在隐藏 Shadow DOM 中预先记录前后、上下翻角四种几何配方；模块 Worker 继续提前计算折页和翻边几何。真实动画开始前，在旧页遮罩下把当前图层推进到 50% 再退回 0%，提前建立裁剪窗口、图片纹理和折叠表面，随后在同一时间轴启动全部动画。该预热只改变启动等待，不改变关键帧、时长、曲线或最终画面。
+- 章节 HTML、折页几何、原引擎采样、裁剪窗口和动画姿态在阅读会话内不再按小容量 LRU 淘汰。图片位图保持源分辨率；驻留页面副本随章节、版式或标注修订失效。代价是内存占用会随阅读过的章节和图片数量增长，这是当前“流畅优先”的明确策略。
+- 使用两个 3000×4000 JPEG、重复排入多页的图片压力页，以 Edge / D3D11 / 150% 像素比例运行 `node --experimental-strip-types scripts/bench-page-turn.ts --rounds 3 --warm 1 --images 1`：12 次单/双页及前后翻页中，动画阶段长帧由上一提交的 19 次降到 4 次，GPU 时间由约 512ms 降到约 385–420ms，无快照重载或动画中停顿。首次冷启动仍可能有约 223–423ms 的预热等待；后续位置命中时，点击到开始移动约 74–90ms。数值用于比较同一台机器上的改动，不保证所有书籍、设备或 WebView2 版本完全一致。
+- `page_images`、`reader_motion`、`motion_reuse`、`production_motion` 及完整 `pnpm test:browser` 已通过，覆盖图片解码屏障、原分辨率保留、同源图片去重、SVG、损坏图片、位置缓存、后台几何预热、复杂动画完成/取消、生产包和 64 次连续翻页。真实章节的 7 组软纸、硬纸、折页和翻边动画在 25% 与 65% 姿态共 14 组截图与修改前逐像素一致。
+
 验证结果：
 
 - `pnpm test`：52 项通过；`pnpm build` 与 Release CMake 构建通过；`ctest --test-dir build -C Release --output-on-failure`：4 项通过。

@@ -42,13 +42,12 @@ async function calculate(plan: FoldPlan): Promise<FoldFrames> {
   }
 }
 
-/** A small geometry cache shared across chapters; values contain no DOM or book contents. */
+/** Session geometry cache shared across chapters; no eviction during repeated page turns. */
 export function planFold(plan: FoldPlan): { cached: boolean; frames: Promise<FoldFrames> } {
   const key = JSON.stringify([plan.width, plan.height, plan.spread, plan.forward, plan.corner, !!plan.edge, plan.duration]);
   const found = plans.get(key);
   if (found) { plans.delete(key); plans.set(key, found); return { cached: true, frames: found }; }
   const frames = calculate(plan);
   plans.set(key, frames);
-  if (plans.size > 16) plans.delete(plans.keys().next().value!);
   return { cached: false, frames };
 }

@@ -12,8 +12,9 @@
 import { ReaderMotion } from '../web/motion.ts';
 const host = document.getElementById('page-surface'), frame = document.getElementById('book-frame');
 const load = html => new Promise(resolve => { frame.onload = resolve; frame.srcdoc = html; });
+let photos = [];
 const paragraph = '阅读是一段安静的时光。纸页翻过时，光线在纸面上缓缓移动，文字随纸张一起弯曲又展平。这是一段用来衡量翻页流畅度的原创测试文字，排满整页，让每一帧都需要真实的绘制工作。';
-const book = (width, columns) => `<style>html{overflow:hidden;background:#fffaf3}body{margin:0;width:${width * 3}px;height:860px;columns:${columns * 3};column-gap:88px;padding:44px;box-sizing:border-box;color:#37352f;font:19px/1.9 'Microsoft YaHei'}p{margin:0 0 1em;text-align:justify}</style>${Array.from({ length: 60 }, () => `<p>${paragraph}</p>`).join('')}`;
+const book = (width, columns) => `<style>html{overflow:hidden;background:#fffaf3}body{margin:0;width:${width * 3}px;height:860px;columns:${columns * 3};column-gap:88px;padding:44px;box-sizing:border-box;color:#37352f;font:19px/1.9 'Microsoft YaHei'}p{margin:0 0 1em;text-align:justify}</style>${Array.from({ length: 60 }, (_, i) => `<p>${paragraph}</p>${photos.length && i % 2 === 0 ? `<img src="${photos[(i / 2) % photos.length]}" style="display:block;width:100%;height:420px;object-fit:cover;break-inside:avoid">` : ''}`).join('')}`;
 
 /**
  * One turn. User-timing marks bound the moving phase in the trace (scripts/bench-page-turn.ts);
@@ -47,6 +48,22 @@ async function measure(motion, effect, direction, spread, width) {
 }
 
 try {
+  if (new URLSearchParams(location.search).get('images') === '1') {
+    // Different 12-megapixel JPEGs: real decode/upload work, not tiny SVG placeholders.
+    for (let variant = 0; variant < 2; variant++) {
+      const canvas = document.createElement('canvas'); canvas.width = 3000; canvas.height = 4000;
+      const context = canvas.getContext('2d'), pixels = context.createImageData(3000,4000);
+      let seed = 7 + variant;
+      for (let i = 0; i < pixels.data.length; i += 4) {
+        seed = (Math.imul(seed,1664525) + 1013904223) | 0;
+        pixels.data[i] = seed & 255; pixels.data[i+1] = (seed >>> 8) & 255;
+        pixels.data[i+2] = (seed >>> 16) & 255; pixels.data[i+3] = 255;
+      }
+      context.putImageData(pixels,0,0);
+      const blob = await new Promise(resolve => canvas.toBlob(resolve,'image/jpeg',.9));
+      photos.push(URL.createObjectURL(blob));
+    }
+  }
   const motion = new ReaderMotion();
   const results = {};
   const longFrames = [];

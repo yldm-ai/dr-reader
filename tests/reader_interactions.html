@@ -231,6 +231,65 @@ try {
   check(panel.dataset.scrolling === 'true', 'layout-only pointer events must not reenable hover');
   panel.dispatchEvent(new PointerEvent('pointermove', { movementY: 2 }));
   check(!panel.hasAttribute('data-scrolling'), 'real pointer movement must restore hover');
+
+  // A WebView2 title bar is part of the page: collapsing the reader toolbar hides it too, and
+  // expanding restores it only when the collapse button was what hid it.
+  {
+    const toolbarReader = Object.create(reader);
+    toolbarReader.appSettings = { ...reader.appSettings, shell: 'webview2' };
+    toolbarReader.settings = { ...reader.settings, showToolbar: true };
+    toolbarReader.onReadingSetting = patch => Object.assign(toolbarReader.settings, patch);
+    document.documentElement.dataset.caption = 'web';
+    delete document.body.dataset.titlebar;
+    requests.length = 0;
+    toolbarReader.setToolbarVisible(false);
+    check(toolbarReader.settings.showToolbar === false &&
+      requests.find(request => request.method === 'titlebar')?.params.hidden === true,
+      'collapsing the toolbar must hide a WebView2 title bar');
+    requests.length = 0;
+    toolbarReader.setToolbarVisible(true);
+    check(toolbarReader.settings.showToolbar === true &&
+      requests.find(request => request.method === 'titlebar')?.params.hidden === false,
+      'expanding the toolbar must restore the title bar it hid');
+    // A title bar already hidden before the collapse belongs to the user, not to the toolbar.
+    document.body.dataset.titlebar = 'hidden';
+    delete document.documentElement.dataset.caption;
+    requests.length = 0;
+    toolbarReader.setToolbarVisible(false);
+    toolbarReader.setToolbarVisible(true);
+    check(!requests.some(request => request.method === 'titlebar'),
+      'the toolbar must not restore a title bar hidden by the user');
+    // Direct2D and Mica captions are native chrome and do not follow the toolbar.
+    toolbarReader.appSettings = { ...toolbarReader.appSettings, shell: 'direct2d' };
+    document.documentElement.dataset.caption = 'web';
+    requests.length = 0;
+    toolbarReader.setToolbarVisible(false);
+    toolbarReader.setToolbarVisible(true);
+    check(!requests.some(request => request.method === 'titlebar'),
+      'native title bars must not follow the reader toolbar');
+    requests.length = 0;
+    const closing = Object.create(toolbarReader);
+    Object.assign(closing, {
+      navigationRevision: 0, generation: 0, flush: async () => {}, motion: { cancel() {} },
+      setFooterExpanded() {}, showCorners() {}, hideSelection() {}, hideNotePeek() {},
+      annotationLayer: null, chat: null, titlebarCollapsedWithToolbar: true,
+    });
+    await closing.close();
+    check(!requests.some(request => request.method === 'titlebar'),
+      'leaving the reader must keep the title bar hidden until the user restores it');
+    // A pointer press holds the hand cursor through the layout motion, then releases it.
+    toolbarReader.appSettings = { ...toolbarReader.appSettings, animations: false };
+    requests.length = 0;
+    toolbarReader.holdPointerCursor();
+    check(requests[0]?.method === 'cursor.hold' && requests[0].params.cursor === 'pointer',
+      'pressing a layout-changing button must hold the hand cursor');
+    await new Promise(resolve => setTimeout(resolve, 160));
+    check(requests.some(request => request.method === 'cursor.hold' && request.params.cursor === ''),
+      'the hand cursor hold must be released after the motion');
+    delete document.documentElement.dataset.caption;
+    delete document.body.dataset.titlebar;
+  }
+
   output.textContent = 'PASS: pressed marks toggle off, notes survive unmarking, silent save, compact chooser close/backdrop/Escape/selection, scroll hover';
   document.documentElement.dataset.result = 'pass';
 } catch (error) {

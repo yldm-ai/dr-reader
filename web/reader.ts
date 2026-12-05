@@ -153,6 +153,9 @@ export class Reader {
   selectionTimer?: Timer;
   reflowTimer?: Timer;
   toolbarTimer?: Timer;
+  /** The collapse button hid the WebView2 title bar, so the expand button should restore it. */
+  titlebarCollapsedWithToolbar = false;
+  cursorHoldTimer?: Timer;
   peekTimer?: Timer;
   notePeekTimer?: Timer;
   tocHideTimer?: Timer;
@@ -205,6 +208,8 @@ export class Reader {
     this.tocScrollbar.observe(tocHeader);
     $<HTMLButtonElement>("collapse-toolbar").onclick = () => this.setToolbarVisible(false);
     $<HTMLButtonElement>("expand-toolbar").onclick = () => this.setToolbarVisible(true);
+    for (const id of ["collapse-toolbar", "expand-toolbar", "toggle-toc"])
+      $(id).addEventListener("pointerdown", event => { if (event.button === 0) this.holdPointerCursor(); });
     $("reader-fullscreen").onclick = () => call("fullscreen").catch(error => toast(errorMessage(error), "error"));
     $<HTMLButtonElement>("prev-page").onclick = () => this.turn(-1);
     $<HTMLButtonElement>("next-page").onclick = () => this.turn(1);
@@ -1265,8 +1270,46 @@ export class Reader {
   setToolbarVisible(visible: boolean): void {
     if (this.onReadingSetting) this.onReadingSetting({ showToolbar: visible });
     else { this.settings = { ...this.settings, showToolbar: visible }; this.syncChrome(); }
+    this.syncTitlebarWithToolbar(visible);
     // Keep keyboard focus on the control that undoes the action once it appears.
     requestAnimationFrame(() => $(visible ? "collapse-toolbar" : "expand-toolbar").focus({ preventScroll: true }));
+  }
+
+  /**
+   * A WebView2 title bar is drawn inside the page, so collapsing the reader toolbar removes it
+   * with the toolbar. It returns only when this button hid it: a title bar hidden by Alt+Enter,
+   * the window-fullscreen preset or fullscreen itself stays hidden. Direct2D and Mica captions
+   * are native chrome outside the page and are left alone.
+   */
+  private syncTitlebarWithToolbar(visible: boolean): void {
+    if (!visible) {
+      if (this.appSettings?.shell !== "webview2" || document.documentElement.dataset.caption !== "web") return;
+      this.titlebarCollapsedWithToolbar = true;
+      call("titlebar", { hidden: true }).catch(error => toast(errorMessage(error), "error"));
+      return;
+    }
+    this.restoreTitlebar();
+  }
+
+  /** Brings back a WebView2 title bar hidden by the toolbar collapse, once it is no longer wanted. */
+  private restoreTitlebar(): void {
+    if (!this.titlebarCollapsedWithToolbar) return;
+    this.titlebarCollapsedWithToolbar = false;
+    call("titlebar", { hidden: false }).catch(error => toast(errorMessage(error), "error"));
+  }
+
+  /**
+   * Layout animations move the control under a still pointer, and WebView2 can then report the
+   * underlying page's cursor for a frame. Hold the hand cursor through the motion; the native
+   * side releases it early once the pointer moves away from the click.
+   */
+  holdPointerCursor(): void {
+    call("cursor.hold", { cursor: "pointer" }).catch(() => { /* The browser test host has no window. */ });
+    clearTimeout(this.cursorHoldTimer);
+    this.cursorHoldTimer = setTimeout(() => {
+      this.cursorHoldTimer = undefined;
+      call("cursor.hold", { cursor: "" }).catch(() => { /* The browser test host has no window. */ });
+    }, this.appSettings?.animations === false ? 120 : 520);
   }
 
   /**

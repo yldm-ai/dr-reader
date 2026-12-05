@@ -373,13 +373,15 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
     }
     if (method == "cursor.hold")
     {
-        // While a page drag relayouts the book, Chromium briefly reports the book frame's own
-        // cursor. The page holds the drag's cursor here until its layout has settled.
+        // While the page relayouts under a still pointer, Chromium can briefly report the
+        // underlying frame's cursor. The page holds the drag or button cursor here until its
+        // layout has settled; moving away from the click releases it early.
         const auto cursor = params.value("cursor", std::string());
-        if (cursor == "ew-resize")
+        if (cursor == "ew-resize" || cursor == "pointer")
         {
-            cursor_hold_ = LoadCursorW(nullptr, IDC_SIZEWE);
-            cursor_hold_id_ = 32644; // OCR_SIZEWE
+            const bool resize = cursor == "ew-resize";
+            cursor_hold_ = LoadCursorW(nullptr, resize ? IDC_SIZEWE : IDC_HAND);
+            cursor_hold_id_ = resize ? 32644 : 32649; // OCR_SIZEWE / OCR_HAND
             cursor_releasing_ = false;
             cursor_released_up_ = false;
             window_.update_cursor();

@@ -23,5 +23,5 @@ foreach ($entry in $dependencyLicenses.GetEnumerator()) {
  if (!(Test-Path -LiteralPath $sourceLicense)) { throw "Missing dependency license: $sourceLicense" }
  Copy-Item -LiteralPath $sourceLicense -Destination (Join-Path $licensesDirectory $entry.Key)
 }
-Copy-Item -LiteralPath "$projectRoot/THIRD_PARTY_NOTICES.md","$projectRoot/README.md" -Destination $outputDirectory
+Copy-Item -LiteralPath "$projectRoot/LICENSE","$projectRoot/THIRD_PARTY_NOTICES.md","$projectRoot/README.md" -Destination $outputDirectory
 Write-Output "Portable application: $outputDirectory"

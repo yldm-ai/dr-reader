@@ -38,6 +38,13 @@ class Application
     bool cursor_releasing_ = false;
     bool cursor_released_up_ = false;
     POINT cursor_release_point_{};
+    // The page cursor last shown, and the debounce that keeps it under a still pointer.
+    HCURSOR shown_cursor_ = nullptr;
+    UINT32 shown_cursor_id_ = 0;
+    bool cursor_settling_ = false;
+    unsigned cursor_settle_generation_ = 0;
+    POINT last_pointer_{};
+    ULONGLONG pointer_moved_at_ = 0;
     Json last_caption_;
     std::mutex mutex_;
     std::condition_variable_any wake_;

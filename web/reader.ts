@@ -156,6 +156,7 @@ export class Reader {
   /** The collapse button hid the WebView2 title bar, so the expand button should restore it. */
   titlebarCollapsedWithToolbar = false;
   cursorHoldTimer?: Timer;
+  turnCursorHolds = 0;
   peekTimer?: Timer;
   notePeekTimer?: Timer;
   tocHideTimer?: Timer;
@@ -1735,6 +1736,9 @@ export class Reader {
       backlog.count++;
       this.motion?.setSpeed(Math.min(10, 1 + (backlog.count - 1) * .6));
     }
+    const holdCursor = mode === "paged";
+    if (holdCursor && this.turnCursorHolds++ === 0)
+      call("cursor.hold", { cursor: "current" }).catch(() => { /* The browser test host has no window. */ });
     this.turnQueue = this.turnQueue.then(async () => {
       try {
         if (revision !== this.navigationRevision || bookId !== this.book?.id || mode !== this.settings?.mode ||
@@ -1751,6 +1755,12 @@ export class Reader {
         }
       }
     }).catch((error) => toast(errorMessage(error), "error"));
+    // A turn hides the live page under the pointer until it lands; the native window keeps the
+    // cursor already shown meanwhile, and gives it back once the last queued turn has landed.
+    if (holdCursor) void this.turnQueue.then(() => this.motion?.finished()).finally(() => {
+      if (--this.turnCursorHolds === 0)
+        call("cursor.hold", { cursor: "" }).catch(() => { /* The browser test host has no window. */ });
+    });
     return this.turnQueue;
   }
 

@@ -386,6 +386,24 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
             cursor_released_up_ = false;
             window_.update_cursor();
         }
+        else if (cursor == "current")
+        {
+            // A page turn hides the live page under a still pointer, so for the turn Chromium
+            // finds no text there. Keep the cursor already shown until the turn has landed. A
+            // hold that is already in place (a button press) stays as it is.
+            if (!cursor_hold_ && shown_cursor_id_)
+            {
+                cursor_hold_ = LoadCursorW(nullptr, MAKEINTRESOURCEW(shown_cursor_id_));
+                cursor_hold_id_ = shown_cursor_id_;
+                cursor_releasing_ = false;
+                // There may be no button release for this hold (keys, the wheel): any move away
+                // from here gives the cursor back to the page.
+                GetCursorPos(&cursor_release_point_);
+                cursor_released_up_ = true;
+                window_.update_cursor();
+            }
+            else if (cursor_hold_) cursor_releasing_ = false;
+        }
         else if (cursor.empty())
         {
             // Chromium may still hold the frame's stale cursor. A fresh move at the pointer makes
@@ -756,11 +774,23 @@ int Application::run(HINSTANCE instance)
     // The page is composition-hosted: this window relays its mouse input and applies its cursor.
     window_.on_mouse = [this](UINT message, WPARAM w, POINT point) {
         webview_.mouse(message, w, point);
+        POINT screen{};
+        GetCursorPos(&screen);
+        // Only a real move counts: Windows and relay_pointer also send moves at the same place.
+        if (message == WM_MOUSEMOVE && (screen.x != last_pointer_.x || screen.y != last_pointer_.y))
+        {
+            last_pointer_ = screen;
+            pointer_moved_at_ = GetTickCount64();
+            if (cursor_settling_)
+            {
+                cursor_settling_ = false;
+                ++cursor_settle_generation_;
+                window_.update_cursor();
+            }
+        }
         if (!cursor_hold_) return;
         // A held cursor is for a still pointer. Once the pointer moves away from where the drag
         // ended, each move hit-tests afresh, so the page's own cursor is current again.
-        POINT screen{};
-        GetCursorPos(&screen);
         if (message == WM_LBUTTONUP) { cursor_release_point_ = screen; cursor_released_up_ = true; }
         else if (message == WM_MOUSEMOVE && cursor_released_up_ && !(w & (MK_LBUTTON | MK_RBUTTON | MK_MBUTTON)) &&
                  (std::abs(screen.x - cursor_release_point_.x) > 4 || std::abs(screen.y - cursor_release_point_.y) > 4))
@@ -770,15 +800,33 @@ int Application::run(HINSTANCE instance)
         }
     };
     window_.on_cursor = [this] {
-        if (!cursor_hold_) return webview_.cursor();
-        SetCursor(cursor_hold_);
+        if (cursor_hold_) { SetCursor(cursor_hold_); return true; }
+        if (cursor_settling_ && shown_cursor_) { SetCursor(shown_cursor_); return true; }
+        if (!webview_.cursor()) return false;
+        shown_cursor_ = GetCursor();
+        shown_cursor_id_ = webview_.system_cursor();
         return true;
     };
     window_.on_focus = [this] { webview_.focus(); };
     window_.on_move = [this] { webview_.notify_move(); };
     webview_.on_cursor_changed = [this] {
-        if (cursor_releasing_ && webview_.system_cursor() == cursor_hold_id_) release_cursor();
-        else window_.update_cursor();
+        if (cursor_releasing_ && webview_.system_cursor() == cursor_hold_id_) { release_cursor(); return; }
+        // Each iframe the page inserts (page copies prepared for turns) makes Chromium report
+        // the arrow until it has loaded, then the text cursor again: under a still pointer that
+        // blinked several times after every turn. A still pointer keeps the cursor shown until
+        // the page's cursor has been steady for a moment; a moving one follows it at once.
+        if (cursor_hold_ || GetTickCount64() - pointer_moved_at_ < 100 || !shown_cursor_)
+        {
+            window_.update_cursor();
+            return;
+        }
+        cursor_settling_ = true;
+        const auto generation = ++cursor_settle_generation_;
+        window_.after(80, [this, generation] {
+            if (generation != cursor_settle_generation_) return;
+            cursor_settling_ = false;
+            window_.update_cursor();
+        });
     };
     window_.set_theme(settings["application"].value("theme", std::string("light")));
     webview_.set_theme(window_.resolved_theme());

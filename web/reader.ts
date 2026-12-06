@@ -583,6 +583,9 @@ export class Reader {
     this.notes();
     this.loadBookStats(book);
     this.apply(settings);
+    // The library always shows the title bar; a book opened with the toolbar still collapsed
+    // takes it away again, exactly as the collapse button would.
+    if (this.settings?.showToolbar === false) this.syncTitlebarWithToolbar(false);
     const position = book.position;
     await this.load(position?.chapter || 0, position?.ratio || 0);
     if (!this.doc) {
@@ -1284,6 +1287,8 @@ export class Reader {
   private syncTitlebarWithToolbar(visible: boolean): void {
     if (!visible) {
       if (this.appSettings?.shell !== "webview2" || document.documentElement.dataset.caption !== "web") return;
+      // Already hidden by something else (Alt+Enter, a preset): not ours to bring back later.
+      if (document.body.dataset.titlebar === "hidden") return;
       this.titlebarCollapsedWithToolbar = true;
       call("titlebar", { hidden: true }).catch(error => toast(errorMessage(error), "error"));
       return;
@@ -2452,6 +2457,8 @@ export class Reader {
   }
 
   async close() {
+    // The collapsed toolbar hides a WebView2 title bar only while reading; the library gets it back.
+    this.restoreTitlebar();
     this.navigationRevision = (this.navigationRevision ?? 0) + 1;
     await this.flush();
     ++this.generation;

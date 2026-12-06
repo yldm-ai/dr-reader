@@ -267,16 +267,49 @@ try {
     toolbarReader.setToolbarVisible(true);
     check(!requests.some(request => request.method === 'titlebar'),
       'native title bars must not follow the reader toolbar');
+    // The library always has its title bar: leaving the reader returns one the toolbar hid,
+    // and opening a book with the toolbar still collapsed hides it again.
+    toolbarReader.appSettings = { ...toolbarReader.appSettings, shell: 'webview2' };
+    delete document.body.dataset.titlebar;
     requests.length = 0;
     const closing = Object.create(toolbarReader);
     Object.assign(closing, {
-      navigationRevision: 0, generation: 0, flush: async () => {}, motion: { cancel() {} },
+      navigationRevision: 0, generation: 0, flush: async () => {}, motion: { cancel() {}, setAllowed() {} },
       setFooterExpanded() {}, showCorners() {}, hideSelection() {}, hideNotePeek() {},
       annotationLayer: null, chat: null, titlebarCollapsedWithToolbar: true,
     });
     await closing.close();
+    check(requests.find(request => request.method === 'titlebar')?.params.hidden === false &&
+      closing.titlebarCollapsedWithToolbar === false,
+      'leaving the reader must restore the title bar the toolbar hid');
+    const reopen = async (showToolbar) => {
+      requests.length = 0;
+      Object.assign(closing, {
+        setTocExpanded() {}, tab() {}, toc() {}, marks() {}, loadBookStats() {},
+        apply(next) { this.settings = next.reading; },
+        async load() { this.doc = document; },
+      });
+      await closing.open({ id: 'reopened', title: '重开', chapters: [] },
+        { application: toolbarReader.appSettings, reading: { ...toolbarReader.settings, showToolbar } });
+      closing.titleObserver?.disconnect();
+      return requests.filter(request => request.method === 'titlebar');
+    };
+    let titlebarCalls = await reopen(false);
+    check(titlebarCalls.length === 1 && titlebarCalls[0].params.hidden === true && closing.titlebarCollapsedWithToolbar,
+      'reopening with a collapsed toolbar must hide the WebView2 title bar again');
+    await closing.close();
+    titlebarCalls = await reopen(true);
+    check(titlebarCalls.length === 0 && !closing.titlebarCollapsedWithToolbar,
+      'reopening with the toolbar shown must keep the title bar');
+    // A title bar the user hid stays theirs, even when a book opens with the toolbar collapsed.
+    document.body.dataset.titlebar = 'hidden';
+    titlebarCalls = await reopen(false);
+    check(titlebarCalls.length === 0 && !closing.titlebarCollapsedWithToolbar,
+      'opening a book must not claim a title bar the user already hid');
+    requests.length = 0;
+    await closing.close();
     check(!requests.some(request => request.method === 'titlebar'),
-      'leaving the reader must keep the title bar hidden until the user restores it');
+      'leaving the reader must not show a title bar the user hid');
     // A pointer press holds the hand cursor through the layout motion, then releases it.
     toolbarReader.appSettings = { ...toolbarReader.appSettings, animations: false };
     requests.length = 0;

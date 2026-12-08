@@ -286,8 +286,9 @@ export class Reader {
         const agent = this.appSettings?.agent ?? "auto";
         // 自动选择 uses each CLI's own defaults.
         const access = { book: Boolean(this.appSettings?.agentBookSearch), web: Boolean(this.appSettings?.agentWebSearch) };
-        if (agent === "auto") return { agent, model: "", effort: "", access };
-        return { agent, model: this.appSettings?.agentModels?.[agent] ?? "", effort: this.appSettings?.agentEfforts?.[agent] ?? "", access };
+        const paths = this.appSettings?.agentPaths ?? {};
+        if (agent === "auto") return { agent, model: "", effort: "", paths, access };
+        return { agent, model: this.appSettings?.agentModels?.[agent] ?? "", effort: this.appSettings?.agentEfforts?.[agent] ?? "", paths, access };
       },
     });
     this.askScrollbar = new OverlayScrollbar(this.chat.scroller, $("toc-panel"), { top: 4, bottom: 4 });

@@ -58,7 +58,9 @@ std::vector<std::filesystem::path> search_path()
     const auto home = environment(L"USERPROFILE"), appdata = environment(L"APPDATA"), local = environment(L"LOCALAPPDATA");
     std::wstring extra;
     for (auto &dir : {home + L"\\.local\\bin", appdata + L"\\npm", local + L"\\Programs\\OpenAI\\Codex\\bin",
-                      home + L"\\scoop\\shims", home + L"\\.opencode\\bin", local + L"\\pnpm", home + L"\\.bun\\bin"})
+                      home + L"\\scoop\\shims", home + L"\\.opencode\\bin", local + L"\\pnpm", home + L"\\.bun\\bin",
+                      home + L"\\.codebuddy\\bin", local + L"\\Programs\\WorkBuddy\\bin", local + L"\\Programs\\CodeBuddy\\bin",
+                      local + L"\\doubao_cli\\app\\current"})
         extra += dir + L";";
     sources.push_back(extra);
     std::vector<std::filesystem::path> dirs;
@@ -384,17 +386,24 @@ AgentRunner::~AgentRunner()
     }
     idle_.wait(lock, [this] { return runs_.empty(); });
 }
-std::optional<AgentExecutable> AgentRunner::find(AgentKind kind)
+std::optional<AgentExecutable> AgentRunner::find(AgentKind kind, const std::filesystem::path &configured)
 {
-    const auto name = wide(agent_executable(kind));
-    // A native binary first; npm installs only provide a .cmd shim.
-    for (auto extension : {L".exe", L".cmd", L".bat"})
-        for (auto &dir : search_path())
-        {
-            auto candidate = dir / (name + extension);
-            std::error_code error;
-            if (std::filesystem::is_regular_file(candidate, error)) return AgentExecutable{kind, candidate};
-        }
+    std::error_code error;
+    if (!configured.empty())
+    {
+        validate_agent_path(configured);
+        if (std::filesystem::is_regular_file(configured, error)) return AgentExecutable{kind, configured};
+        return std::nullopt;
+    }
+    const auto dirs = search_path();
+    for (auto name : agent_executables(kind))
+        // A native binary first; npm installs only provide a .cmd shim.
+        for (auto extension : {L".exe", L".cmd", L".bat"})
+            for (auto &dir : dirs)
+            {
+                auto candidate = dir / (wide(name) + extension);
+                if (std::filesystem::is_regular_file(candidate, error)) return AgentExecutable{kind, candidate};
+            }
     return std::nullopt;
 }
 void AgentRunner::start(const std::string &request, const AgentExecutable &agent, const std::string &model,

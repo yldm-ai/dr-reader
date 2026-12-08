@@ -1,7 +1,8 @@
 // Runs one reading-assistance question through the app's AgentRunner, for checking a locally
 // installed agent CLI end to end.
-// Usage: dr-agent <codex|claude|opencode> [model] [--cancel-after <ms>] < prompt.txt
-//        dr-agent <codex|claude|opencode> --models
+// Usage: dr-agent <codex|claude|opencode|doubao|workbuddy|custom> [model] [--cancel-after <ms>] < prompt.txt
+//        dr-agent <agent> --models
+//        --path <exe> uses that executable instead of searching (required for custom)
 //        --effort <level> sets the reasoning effort
 //        --library <data dir> --book <id> enables book search over that library book
 //        --web enables web search
@@ -18,7 +19,7 @@ int wmain(int argc, wchar_t **argv)
     SetConsoleOutputCP(CP_UTF8);
     if (argc < 2)
     {
-        std::cerr << "usage: dr-agent <codex|claude|opencode> [model] < prompt\n";
+        std::cerr << "usage: dr-agent <codex|claude|opencode|doubao|workbuddy|custom> [--path <exe>] [model] < prompt\n";
         return 2;
     }
     auto narrow = [](const wchar_t *text) {
@@ -33,7 +34,17 @@ int wmain(int argc, wchar_t **argv)
         std::cerr << "unknown agent\n";
         return 2;
     }
-    auto agent = dr::AgentRunner::find(*kind);
+    // --path is taken out of the arguments here; the rest are read below.
+    dr::fs::path configured;
+    for (int i = 2; i + 1 < argc; ++i)
+        if (std::wstring_view(argv[i]) == L"--path")
+        {
+            configured = argv[i + 1];
+            std::copy(argv + i + 2, argv + argc, argv + i);
+            argc -= 2;
+            break;
+        }
+    auto agent = dr::AgentRunner::find(*kind, configured);
     if (!agent)
     {
         std::cerr << dr::agent_label(*kind) << " not found\n";

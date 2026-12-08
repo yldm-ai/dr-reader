@@ -16,6 +16,15 @@
 // generate-json-schema` prints) and opencode through `acp`, the Agent Client Protocol
 // (`session/new`, `session/set_config_option`, `session/prompt`, deltas in `agent_message_chunk`;
 // see packages/opencode/src/acp/event.ts and config-option.ts in opencode 1.19).
+//
+// 豆包 (`doubao`) is driven like opencode over ACP (`doubao acp serve`), except that model and
+// effort are command-line options rather than session options; its model list comes from
+// `doubao model list --json`. Tencent's WorkBuddy / CodeBuddy Code (`codebuddy`) follows Claude
+// Code's print / stream-json protocol (flags checked against the CodeBuddy Code CLI reference;
+// it has no --effort or --disable-slash-commands, and its isolation switches are its own
+// CODEBUDDY_* variables). A "custom" CLI is any other tool speaking that same protocol, run from
+// a path the user configures.
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -27,15 +36,25 @@ enum class AgentKind
 {
     Codex,
     Claude,
-    OpenCode
+    OpenCode,
+    Doubao,
+    WorkBuddy,
+    Custom
 };
 std::optional<AgentKind> agent_kind(std::string_view name);
-/** The settings / protocol identifier: "codex", "claude" or "opencode". */
+/** The settings / protocol identifier: "codex", "claude", "opencode", "doubao", "workbuddy" or "custom". */
 const char *agent_id(AgentKind kind);
-/** The executable base name looked up on PATH. */
-const char *agent_executable(AgentKind kind);
+/** Executable base names looked up on PATH, in order; none for the custom CLI. */
+std::vector<std::string_view> agent_executables(AgentKind kind);
 /** Display name for messages. */
 const char *agent_label(AgentKind kind);
+/** Claude Code and the CLIs that share its print / stream-json protocol. */
+bool agent_streams_json(AgentKind kind);
+/**
+ * Throws unless `path` is a usable user-configured CLI path: absolute, without NUL, naming an
+ * .exe, .cmd or .bat file. Empty means "detect automatically" and is accepted.
+ */
+void validate_agent_path(const std::filesystem::path &path);
 /**
  * What a run may use beyond the prompt. Both are off by default, and the CLI then runs without any
  * tool. `book`: read-only file tools (read, grep, glob, list) confined to the run's working
@@ -90,8 +109,8 @@ class AgentStream
 {
   public:
     explicit AgentStream(AgentKind kind) : kind_(kind) {}
-    /** Codex and opencode keep stdin open for requests; Claude Code reads the prompt and EOF. */
-    bool interactive() const { return kind_ != AgentKind::Claude; }
+    /** The servers (Codex, ACP) keep stdin open for requests; stream-json CLIs read the prompt and EOF. */
+    bool interactive() const { return !agent_streams_json(kind_); }
     /**
      * The first stdin input: the prompt itself for Claude Code, the protocol's opening request for
      * the servers, which then ask the question with `model` and `effort` (empty: the CLI's
@@ -115,8 +134,8 @@ class AgentStream
     void append(std::vector<AgentEvent> &events, std::string text, bool new_block);
     void fail(std::vector<AgentEvent> &events, std::string message);
     void send(int id, const char *method, const std::string &params);
-    /** opencode: the request after `after` (model → effort → prompt), skipping unset options. */
-    void opencode_next(int after);
+    /** ACP: the request after `after` (model → effort → prompt), skipping unset options. */
+    void acp_next(int after);
     AgentKind kind_;
     bool succeeded_ = false;
     bool failed_ = false;
@@ -146,9 +165,10 @@ struct AgentModel
  * NeoRead's models.go, independently implemented): Codex through `app-server` and its
  * `model/list` JSON-RPC method, Claude Code through the stream-json `initialize` control request,
  * opencode through `opencode models --verbose` (an id line, then the model as a JSON object
- * whose `variants` are its reasoning efforts). Codex and Claude Code keep running as servers, so the
- * caller writes `start()`, feeds stdout lines to `line()`, writes back what it returns, and ends
- * the process once `finished()`; opencode just prints its list and exits.
+ * whose `variants` are its reasoning efforts), 豆包 through `doubao model list --json`. Codex and
+ * the stream-json CLIs keep running as servers, so the caller writes `start()`, feeds stdout lines
+ * to `line()`, writes back what it returns, and ends the process once `finished()`; opencode and
+ * 豆包 just print their list and exit.
  */
 class AgentModelProbe
 {
@@ -158,7 +178,7 @@ class AgentModelProbe
     /** The first stdin input. */
     std::string start() const;
     /** Whether stdin stays open for a conversation (otherwise it is closed after `start()`). */
-    bool interactive() const { return kind_ != AgentKind::OpenCode; }
+    bool interactive() const { return kind_ != AgentKind::OpenCode && kind_ != AgentKind::Doubao; }
     /** Parses one stdout line; returns input to write back, possibly empty. */
     std::string line(std::string_view text);
     /** The answer is complete (or failed) and the process may be ended. */

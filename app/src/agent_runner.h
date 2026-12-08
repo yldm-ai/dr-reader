@@ -51,8 +51,12 @@ class AgentRunner
     AgentRunner(const AgentRunner &) = delete;
     AgentRunner &operator=(const AgentRunner &) = delete;
 
-    /** Looks the CLI up on the current and the registry PATH plus common install folders. */
-    static std::optional<AgentExecutable> find(AgentKind kind);
+    /**
+     * Looks the CLI up on the current and the registry PATH plus common install folders. A
+     * non-empty `configured` path (see validate_agent_path) is used instead of the search, and
+     * only if it names an existing file; the custom CLI is found only that way.
+     */
+    static std::optional<AgentExecutable> find(AgentKind kind, const std::filesystem::path &configured = {});
     /**
      * Starts a run; updates for `request` follow through the sink and end with Done or Error.
      * `files` (the book's text for book search) are written into the run's working directory,

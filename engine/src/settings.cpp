@@ -1,5 +1,6 @@
 #include "dr/settings.h"
 #include "dr/agent.h"
+#include "dr/paths.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -11,8 +12,9 @@ Json default_settings()
     return Json::parse(R"defaults({
   "application": {
     "agent": "auto",
-    "agentModels": { "claude": "", "codex": "", "opencode": "" },
-    "agentEfforts": { "claude": "", "codex": "", "opencode": "" },
+    "agentModels": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "custom": "" },
+    "agentEfforts": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "custom": "" },
+    "agentPaths": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "custom": "" },
     "agentBookSearch": false,
     "agentWebSearch": false,
     "animations": true,
@@ -111,11 +113,14 @@ Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object()
  if(p.contains("underlineColor")){auto color=p["underlineColor"];if(!color.is_string())throw std::runtime_error("下划线颜色格式无效");auto value=color.get<std::string>();std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});if(value.size()!=7||value[0]!='#'||!std::all_of(value.begin()+1,value.end(),[](unsigned char c){return std::isxdigit(c)!=0;}))throw std::runtime_error("下划线颜色必须是 #rrggbb");a["underlineColor"]=value;}
  if(p.contains("selectionActions")){auto actions=p["selectionActions"];if(!actions.is_object())throw std::runtime_error("选词菜单设置无效");for(auto key:{"highlight","underline","note","copy","search","dictionary","drDict","ask"})boolean(a["selectionActions"],actions,key);}
  // Reading assistance: which local agent CLI answers, and an optional model and reasoning effort per CLI.
- enumeration(a,p,"agent",{"auto","codex","claude","opencode"});
+ enumeration(a,p,"agent",{"auto","codex","claude","opencode","doubao","workbuddy","custom"});
  // Book search and web access for every question; off by default, a question can still unlock them.
  boolean(a,p,"agentBookSearch");boolean(a,p,"agentWebSearch");
- if(p.contains("agentModels")){auto models=p["agentModels"];if(!models.is_object())throw std::runtime_error("模型设置格式无效");for(auto key:{"codex","claude","opencode"}){if(!models.contains(key))continue;if(!models[key].is_string())throw std::runtime_error("模型名称格式无效");auto model=models[key].get<std::string>();validate_agent_model(model);a["agentModels"][key]=model;}}
- if(p.contains("agentEfforts")){auto efforts=p["agentEfforts"];if(!efforts.is_object())throw std::runtime_error("思考强度设置格式无效");for(auto key:{"codex","claude","opencode"}){if(!efforts.contains(key))continue;if(!efforts[key].is_string())throw std::runtime_error("思考强度格式无效");auto effort=efforts[key].get<std::string>();validate_agent_effort(effort);a["agentEfforts"][key]=effort;}}
+ static constexpr const char* agents[]={"codex","claude","opencode","doubao","workbuddy","custom"};
+ if(p.contains("agentModels")){auto models=p["agentModels"];if(!models.is_object())throw std::runtime_error("模型设置格式无效");for(auto key:agents){if(!models.contains(key))continue;if(!models[key].is_string())throw std::runtime_error("模型名称格式无效");auto model=models[key].get<std::string>();validate_agent_model(model);a["agentModels"][key]=model;}}
+ if(p.contains("agentEfforts")){auto efforts=p["agentEfforts"];if(!efforts.is_object())throw std::runtime_error("思考强度设置格式无效");for(auto key:agents){if(!efforts.contains(key))continue;if(!efforts[key].is_string())throw std::runtime_error("思考强度格式无效");auto effort=efforts[key].get<std::string>();validate_agent_effort(effort);a["agentEfforts"][key]=effort;}}
+ // An explicit executable per CLI; empty detects it on PATH. The custom CLI is only found this way.
+ if(p.contains("agentPaths")){auto paths=p["agentPaths"];if(!paths.is_object())throw std::runtime_error("CLI 路径设置格式无效");for(auto key:agents){if(!paths.contains(key))continue;if(!paths[key].is_string())throw std::runtime_error("CLI 路径格式无效");auto path=paths[key].get<std::string>();if(path.find('\0')!=path.npos)throw std::runtime_error("CLI 路径格式无效");validate_agent_path(path8(path));a["agentPaths"][key]=path;}}
  if(p.contains("dictionaries")){if(!p["dictionaries"].is_array()||p["dictionaries"].size()>12)throw std::runtime_error("最多添加 12 个查词网站");Json dictionaries=Json::array();std::set<std::string> ids;for(auto& item:p["dictionaries"]){auto id=item.at("id").get<std::string>(),name=item.at("name").get<std::string>(),url=item.at("url").get<std::string>();if(id.empty()||id.size()>64||name.empty()||name.size()>128||!ids.insert(id).second)throw std::runtime_error("查词网站名称或标识无效");validate_url(url);dictionaries.push_back({{"id",id},{"name",name},{"url",url},{"enabled",item.value("enabled",true)}});}a["dictionaries"]=dictionaries;}}
  if(patch.contains("reading")){auto p=patch["reading"];if(!p.is_object())throw std::runtime_error("排版设置格式无效");auto& r=result["reading"];enumeration(r,p,"theme",{"system","light","dark","sepia","green","gray","night"});enumeration(r,p,"background",{"plain","grain","fiber","linen","wash"});enumeration(r,p,"mode",{"scroll","paged"});enumeration(r,p,"layout",{"single","double"});enumeration(r,p,"doubleAnimation",{"none","slide","cover","fade","turn","turn-fold","turn-fold-edge","turn-hard"});enumeration(r,p,"alignment",{"justify","left","center"});if(p.contains("animation")&&p["animation"]=="turn-bottom")p["animation"]="turn";/* The soft-page corner now follows the pointer; keep saved bottom-corner choices loadable. */enumeration(r,p,"animation",{"none","slide","cover","fade","turn","turn-fold","turn-fold-edge","turn-hard"});
  if(p.contains("fontFamily")){auto font=p.at("fontFamily").get<std::string>();if(font.empty()||font.size()>256||font.find_first_of("\r\n")!=font.npos)throw std::runtime_error("无效字体名称");r["fontFamily"]=font;}

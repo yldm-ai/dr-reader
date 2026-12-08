@@ -131,7 +131,12 @@ export function installNativeMock(data: Fixture = bootstrapFixture()) {
       result = hidden;
       reply({ event: 'titlebar', hidden });
     }
-    if (method === 'agent.detect') result = { codex: { path: 'C:/fake/codex.exe' }, claude: null, opencode: { path: 'C:/fake/opencode.cmd' } };
+    if (method === 'agent.detect') {
+      // A configured path is used as given, as AgentRunner::find does for an existing file.
+      const custom = params?.paths?.custom;
+      result = { codex: { path: 'C:/fake/codex.exe' }, claude: null, opencode: { path: 'C:/fake/opencode.cmd' },
+        doubao: { path: 'C:/fake/doubao.exe' }, workbuddy: null, custom: custom ? { path: custom } : null };
+    }
     if (method === 'agent.ask') {
       // A fake CLI: the answer streams in Markdown chunks, then ends like the native runner.
       const request = params.request;

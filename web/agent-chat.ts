@@ -11,7 +11,8 @@ import type { AgentChoice, AgentId } from './types.ts';
  */
 export interface AgentChatHost {
   context(): ReadingContext | null;
-  agent(): { agent: AgentChoice; model: string; effort: string; access?: Partial<AgentAccess> };
+  /** `paths` are the user's configured CLI executables (application.agentPaths). */
+  agent(): { agent: AgentChoice; model: string; effort: string; paths?: Partial<Record<AgentId, string>>; access?: Partial<AgentAccess> };
 }
 /** How an answer's capabilities are named in its footer. */
 const accessLabel = (access?: AgentAccess) => [access?.book && '全书检索', access?.web && '联网'].filter(Boolean).join(' · ');
@@ -179,7 +180,7 @@ export class AgentChat {
   }
 
   private renderEmpty(): void {
-    this.thread.innerHTML = '<p class="panel-hint">选中正文后点「问 AI」，或直接提问。<br>回答由本机的 Codex、Claude Code 或 opencode 生成，可在应用设置中选择。对话保存在这本书的阅读数据中，可在「历史」中找回。<br>问题里写「全书」或 /全书，可让 AI 检索整本书；写「联网」或 /联网，可让 AI 上网查资料。也可在应用设置中常开。</p>';
+    this.thread.innerHTML = '<p class="panel-hint">选中正文后点「问 AI」，或直接提问。<br>回答由本机的 Codex、Claude Code、opencode、豆包或 WorkBuddy 生成，可在应用设置中选择。对话保存在这本书的阅读数据中，可在「历史」中找回。<br>问题里写「全书」或 /全书，可让 AI 检索整本书；写「联网」或 /联网，可让 AI 上网查资料。也可在应用设置中常开。</p>';
   }
 
   /** Opens a saved conversation of the current book. */
@@ -269,7 +270,7 @@ export class AgentChat {
     if (!typed.trim() || this.active) return;
     const context = this.host.context();
     if (!context || !this.bookId) { toast('请先打开一本书'); return; }
-    const { agent, model, effort, access: enabled } = this.host.agent();
+    const { agent, model, effort, paths, access: enabled } = this.host.agent();
     // Settings switch a capability on for every question; a phrase or command in this one may
     // unlock it just here.
     const unlocked = questionAccess(typed);
@@ -294,7 +295,7 @@ export class AgentChat {
     this.reveal(turn);
     try {
       const started = await call<{ agent: AgentId; label: string }>('agent.ask',
-        { request, agent, model, effort, prompt, book: this.bookId, bookSearch: access.book, webSearch: access.web });
+        { request, agent, model, effort, paths: paths ?? {}, prompt, book: this.bookId, bookSearch: access.book, webSearch: access.web });
       if (this.active?.request === request) {
         this.active.agent = started.agent;
         this.active.label = started.label;

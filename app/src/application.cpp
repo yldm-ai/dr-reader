@@ -623,17 +623,31 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
 // the page's request id; each request ends with a `done` or `error` event.
 bool Application::receive_agent(const Json &id, const std::string &method, const Json &params)
 {
-    static constexpr AgentKind kinds[] = {AgentKind::Codex, AgentKind::Claude, AgentKind::OpenCode};
+    // Every CLI the settings list; 自动选择 tries them in this order and skips the custom CLI,
+    // which has no name to search for.
+    static constexpr AgentKind kinds[] = {AgentKind::Codex, AgentKind::Claude, AgentKind::OpenCode,
+                                          AgentKind::Doubao, AgentKind::WorkBuddy, AgentKind::Custom};
+    // The user's CLI paths (application.agentPaths) come with each request, as model and effort do.
+    auto find = [paths = params.value("paths", Json::object())](AgentKind kind) {
+        const auto path = paths.is_object() ? paths.value(agent_id(kind), std::string()) : std::string();
+        return AgentRunner::find(kind, path8(path));
+    };
+    auto missing = [](AgentKind kind) {
+        return kind == AgentKind::Custom ? std::string("请先在设置中填写自定义 CLI 的路径")
+                                         : std::string("没有找到 ") + agent_label(kind) + "，请确认已安装并能在终端中运行，或在设置中填写路径";
+    };
     try
     {
         if (method == "agent.detect")
         {
             // Looking through PATH touches the disk and registry; keep it off the UI thread.
-            enqueue([this, id] {
+            enqueue([this, id, find] {
                 Json result = Json::object();
                 for (auto kind : kinds)
                 {
-                    auto found = AgentRunner::find(kind);
+                    std::optional<AgentExecutable> found;
+                    try { found = find(kind); }
+                    catch (const std::exception &) {}
                     result[agent_id(kind)] = found ? Json{{"path", utf8(found->path)}} : Json(nullptr);
                 }
                 window_.post([this, id, result] { webview_.send({{"id", id}, {"result", result}}); });
@@ -661,8 +675,8 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
             // Runs the CLI for a few seconds: off the UI thread and outside the serial worker queue.
             auto kind = agent_kind(params.value("agent", std::string()));
             if (!kind) throw std::runtime_error("请先选择具体的工具");
-            auto agent = AgentRunner::find(*kind);
-            if (!agent) throw std::runtime_error(std::string("没有找到 ") + agent_label(*kind) + "，请确认已安装并能在终端中运行");
+            auto agent = find(*kind);
+            if (!agent) throw std::runtime_error(missing(*kind));
             runner().list_models(*agent, [this, id](std::vector<AgentModel> models, std::string error) {
                 Json reply{{"id", id}};
                 if (!error.empty()) reply["error"] = error;
@@ -691,15 +705,15 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
         if (choice == "auto")
         {
             for (auto kind : kinds)
-                if ((agent = AgentRunner::find(kind))) break;
-            if (!agent) throw std::runtime_error("没有找到 Codex、Claude Code 或 opencode，请先安装其中一个并登录");
+                if (kind != AgentKind::Custom && (agent = find(kind))) break;
+            if (!agent) throw std::runtime_error("没有找到 Codex、Claude Code、opencode、豆包或 WorkBuddy，请先安装其中一个并登录");
         }
         else
         {
             auto kind = agent_kind(choice);
             if (!kind) throw std::runtime_error("不支持的 Agent");
-            agent = AgentRunner::find(*kind);
-            if (!agent) throw std::runtime_error(std::string("没有找到 ") + agent_label(*kind) + "，请确认已安装并能在终端中运行");
+            agent = find(*kind);
+            if (!agent) throw std::runtime_error(missing(*kind));
         }
         // Book search and web access are off unless the page asks for them (a setting, or a
         // phrase in the question; see web/agent-prompt.ts questionAccess).

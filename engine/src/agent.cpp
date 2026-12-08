@@ -34,6 +34,9 @@ std::optional<AgentKind> agent_kind(std::string_view name)
     if (name == "codex") return AgentKind::Codex;
     if (name == "claude") return AgentKind::Claude;
     if (name == "opencode") return AgentKind::OpenCode;
+    if (name == "doubao") return AgentKind::Doubao;
+    if (name == "workbuddy") return AgentKind::WorkBuddy;
+    if (name == "custom") return AgentKind::Custom;
     return std::nullopt;
 }
 const char *agent_id(AgentKind kind)
@@ -42,18 +45,48 @@ const char *agent_id(AgentKind kind)
     {
     case AgentKind::Codex: return "codex";
     case AgentKind::Claude: return "claude";
-    default: return "opencode";
+    case AgentKind::OpenCode: return "opencode";
+    case AgentKind::Doubao: return "doubao";
+    case AgentKind::WorkBuddy: return "workbuddy";
+    case AgentKind::Custom: return "custom";
+    }
+    return "custom";
+}
+std::vector<std::string_view> agent_executables(AgentKind kind)
+{
+    switch (kind)
+    {
+    // WorkBuddy installs CodeBuddy Code, whose command is `codebuddy`.
+    case AgentKind::WorkBuddy: return {"codebuddy", "workbuddy"};
+    case AgentKind::Custom: return {};
+    default: return {agent_id(kind)};
     }
 }
-const char *agent_executable(AgentKind kind) { return agent_id(kind); }
 const char *agent_label(AgentKind kind)
 {
     switch (kind)
     {
     case AgentKind::Codex: return "Codex";
     case AgentKind::Claude: return "Claude Code";
-    default: return "opencode";
+    case AgentKind::OpenCode: return "opencode";
+    case AgentKind::Doubao: return "豆包";
+    case AgentKind::WorkBuddy: return "WorkBuddy";
+    case AgentKind::Custom: return "自定义 CLI";
     }
+    return "自定义 CLI";
+}
+bool agent_streams_json(AgentKind kind)
+{
+    return kind == AgentKind::Claude || kind == AgentKind::WorkBuddy || kind == AgentKind::Custom;
+}
+void validate_agent_path(const std::filesystem::path &path)
+{
+    if (path.empty()) return;
+    auto extension = path.extension().wstring();
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) { return c < 128 ? static_cast<wchar_t>(std::tolower(c)) : c; });
+    if (path.native().size() > 1024 || path.native().find(L'\0') != std::wstring::npos || !path.is_absolute() ||
+        (extension != L".exe" && extension != L".cmd" && extension != L".bat"))
+        throw std::runtime_error("CLI 路径须为 .exe、.cmd 或 .bat 文件的绝对路径");
 }
 void validate_agent_model(std::string_view model)
 {
@@ -78,6 +111,8 @@ std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model,
     switch (kind)
     {
     case AgentKind::Claude:
+    case AgentKind::WorkBuddy:
+    case AgentKind::Custom:
     {
         // No built-in tools unless the reader allowed them, no MCP servers, no project settings
         // or slash commands, and nothing written to the user's session list. User settings stay
@@ -85,15 +120,17 @@ std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model,
         // Read, Grep and Glob need no approval inside the working directory and ask outside it,
         // which --print mode denies; they are deliberately not pre-approved, since a bare "Read"
         // allow rule would approve every path. The web tools ask every time, so they are.
+        // CodeBuddy Code shares these flags and tool names but has no --disable-slash-commands
+        // or --effort; a custom CLI only gets the flags common to both.
         std::string list;
         if (tools.book) list += "Read,Grep,Glob";
         if (tools.web) list += std::string(list.empty() ? "" : ",") + "WebSearch,WebFetch";
         args = {"-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-                "--tools", list, "--strict-mcp-config", "--setting-sources", "user",
-                "--disable-slash-commands", "--no-session-persistence"};
+                "--tools", list, "--strict-mcp-config", "--setting-sources", "user", "--no-session-persistence"};
+        if (kind == AgentKind::Claude) args.push_back("--disable-slash-commands");
         if (tools.web) args.insert(args.end(), {"--allowedTools", "WebSearch,WebFetch"});
         if (!model.empty()) args.insert(args.end(), {"--model", std::string(model)});
-        if (!effort.empty()) args.insert(args.end(), {"--effort", std::string(effort)});
+        if (!effort.empty() && kind != AgentKind::WorkBuddy) args.insert(args.end(), {"--effort", std::string(effort)});
         break;
     }
     case AgentKind::Codex:
@@ -121,6 +158,13 @@ std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model,
         // OPENCODE_CONFIG_CONTENT, model and variant are session options.
         args = {"acp"};
         break;
+    case AgentKind::Doubao:
+        // 豆包's ACP server in plan mode: it may read but not change anything, and the reader
+        // declines every permission request it still sends (AgentStream::line).
+        args = {"acp", "serve", "--permission-mode", "plan"};
+        if (!model.empty()) args.insert(args.end(), {"--model", std::string(model)});
+        if (!effort.empty()) args.insert(args.end(), {"--effort", std::string(effort)});
+        break;
     }
     return args;
 }
@@ -129,8 +173,14 @@ std::vector<std::pair<std::string, std::string>> agent_environment(AgentKind kin
     switch (kind)
     {
     case AgentKind::Claude:
+    case AgentKind::Custom:
         // The user's CLAUDE.md and auto memory describe their coding work, not this book.
         return {{"CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"}, {"CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1"}, {"NO_COLOR", "1"}};
+    case AgentKind::WorkBuddy:
+        // CodeBuddy Code's own switches: no auto memory, no CODEBUDDY.md / AGENTS.md from the
+        // folders above the empty working directory, and no Git Bash prompt on Windows.
+        return {{"CODEBUDDY_DISABLE_AUTO_MEMORY", "1"}, {"CODEBUDDY_CODE_DISABLE_AUTO_MEMORY", "1"},
+                {"CODEBUDDY_DISABLE_PARENT_MEMORY", "1"}, {"CODEBUDDY_SKIP_GIT_BASH_CHECK", "1"}, {"NO_COLOR", "1"}};
     case AgentKind::OpenCode:
     {
         // Inline config overrides the user's: every tool off and every permission denied except
@@ -238,11 +288,14 @@ std::string AgentStream::start(std::string prompt, std::string model, std::strin
     cwd_ = std::move(cwd);
     switch (kind_)
     {
-    case AgentKind::Claude: return std::exchange(prompt_, {});
+    case AgentKind::Claude:
+    case AgentKind::WorkBuddy:
+    case AgentKind::Custom: return std::exchange(prompt_, {});
     case AgentKind::Codex:
         send(CodexInitialize, "initialize", R"({"clientInfo":{"name":"dr-reader","version":"0.1.0"},"capabilities":{}})");
         break;
     case AgentKind::OpenCode:
+    case AgentKind::Doubao:
         // The client offers nothing back: no file system and no terminal.
         send(AcpInitialize, "initialize",
              R"({"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},)"
@@ -251,11 +304,13 @@ std::string AgentStream::start(std::string prompt, std::string model, std::strin
     }
     return take_reply();
 }
-void AgentStream::opencode_next(int after)
+void AgentStream::acp_next(int after)
 {
-    if (after < AcpModel && !model_.empty())
+    // 豆包 took model and effort on its command line (agent_arguments).
+    const bool options = kind_ == AgentKind::OpenCode;
+    if (options && after < AcpModel && !model_.empty())
         send(AcpModel, "session/set_config_option", Json{{"sessionId", session_}, {"configId", "model"}, {"value", model_}}.dump());
-    else if (after < AcpEffort && !effort_.empty())
+    else if (options && after < AcpEffort && !effort_.empty())
         send(AcpEffort, "session/set_config_option", Json{{"sessionId", session_}, {"configId", "effort"}, {"value", effort_}}.dump());
     else
         send(AcpPrompt, "session/prompt",
@@ -273,9 +328,9 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
     const auto &params = child(event, "params");
     if (interactive() && !method.empty() && has_id)
     {
-        // Requests from the server. opencode asks before running a tool (all are off): decline.
-        // Anything else is an operation this client does not offer.
-        if (kind_ == AgentKind::OpenCode && method == "session/request_permission")
+        // Requests from the server. The ACP servers ask before running a tool: decline. Anything
+        // else is an operation this client does not offer.
+        if ((kind_ == AgentKind::OpenCode || kind_ == AgentKind::Doubao) && method == "session/request_permission")
             reply_ += Json{{"jsonrpc", "2.0"}, {"id", event["id"]}, {"result", {{"outcome", {{"outcome", "cancelled"}}}}}}.dump() + "\n";
         else
             reply_ += Json{{"jsonrpc", "2.0"}, {"id", event["id"]},
@@ -292,6 +347,8 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
     switch (kind_)
     {
     case AgentKind::Claude:
+    case AgentKind::WorkBuddy:
+    case AgentKind::Custom:
     {
         // Subagent output never reaches the answer.
         if (event.contains("parent_tool_use_id") && !event["parent_tool_use_id"].is_null()) break;
@@ -391,21 +448,23 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
         break;
     }
     case AgentKind::OpenCode:
+    case AgentKind::Doubao:
     {
         if (id == AcpInitialize) send(AcpSession, "session/new", Json{{"cwd", cwd_}, {"mcpServers", Json::array()}}.dump());
         else if (id == AcpSession)
         {
             session_ = string_at(result, "sessionId");
-            if (session_.empty()) return fail(events, "opencode 没有创建会话"), events;
-            opencode_next(AcpSession);
+            if (session_.empty()) return fail(events, std::string(agent_label(kind_)) + " 没有创建会话"), events;
+            acp_next(AcpSession);
         }
-        else if (id == AcpModel || id == AcpEffort) opencode_next(id);
+        else if (id == AcpModel || id == AcpEffort) acp_next(id);
         else if (id == AcpPrompt)
         {
             // The prompt answers after the turn's last update.
             const auto reason = string_at(result, "stopReason");
             if (reason == "end_turn" || reason == "max_tokens" || reason == "max_turn_requests") succeeded_ = true;
-            else fail(events, reason == "refusal" ? "模型拒绝回答这个问题" : reason == "cancelled" ? "已停止回答" : "opencode 没有完成回答");
+            else fail(events, reason == "refusal" ? "模型拒绝回答这个问题" : reason == "cancelled" ? "已停止回答"
+                                                                     : std::string(agent_label(kind_)) + " 没有完成回答");
         }
         else if (method == "session/update")
         {
@@ -446,11 +505,14 @@ std::vector<std::string> AgentModelProbe::arguments(const std::vector<std::strin
             if (identifier(name)) args.insert(args.end(), {"-c", "mcp_servers." + name + ".enabled=false"});
         break;
     case AgentKind::Claude:
+    case AgentKind::WorkBuddy:
+    case AgentKind::Custom:
         args = {"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                "--tools", "", "--strict-mcp-config", "--setting-sources", "user",
-                "--disable-slash-commands", "--no-session-persistence"};
+                "--tools", "", "--strict-mcp-config", "--setting-sources", "user", "--no-session-persistence"};
+        if (kind_ == AgentKind::Claude) args.push_back("--disable-slash-commands");
         break;
     case AgentKind::OpenCode: args = {"models", "--verbose"}; break;
+    case AgentKind::Doubao: args = {"model", "list", "--json"}; break;
     }
     return args;
 }
@@ -465,6 +527,8 @@ std::string AgentModelProbe::start() const
     case AgentKind::Codex:
         return request(1, "initialize", R"({"clientInfo":{"name":"dr-reader","version":"0.1.0"},"capabilities":{}})");
     case AgentKind::Claude:
+    case AgentKind::WorkBuddy:
+    case AgentKind::Custom:
         return R"({"type":"control_request","request_id":"models","request":{"subtype":"initialize"}})"
                "\n";
     default: return {};
@@ -494,9 +558,42 @@ std::string AgentModelProbe::line(std::string_view text)
             models_.push_back({std::string(text), std::string(text), {}, false});
         return {};
     }
+    if (kind_ == AgentKind::Doubao)
+    {
+        // One JSON document, possibly pretty-printed over several lines: collect it until it parses.
+        pending_.append(text).push_back('\n');
+        if (pending_.size() > (4u << 20))
+        {
+            failed_ = true;
+            error_ = "豆包返回的模型列表过长";
+            return {};
+        }
+        auto message = Json::parse(pending_, nullptr, false);
+        if (message.is_discarded() || !message.is_object()) return {};
+        pending_.clear();
+        if (message.value("is_error", false))
+        {
+            failed_ = true;
+            error_ = string_at(message, "result");
+            return {};
+        }
+        const auto &entries = child(child(message, "result"), "models");
+        for (auto &entry : entries.is_array() ? entries : Json::array())
+        {
+            AgentModel model{string_at(entry, "id"), string_at(entry, "name"), string_at(entry, "description"),
+                             entry.value("is_default", false)};
+            const auto &efforts = child(entry, "efforts");
+            for (auto &effort : efforts.is_array() ? efforts : Json::array())
+                if (effort.is_string()) model.efforts.push_back(effort.get<std::string>());
+            model.default_effort = string_at(entry, "default_effort");
+            models_.push_back(std::move(model));
+        }
+        finished_ = true;
+        return {};
+    }
     auto message = Json::parse(text, nullptr, false);
     if (message.is_discarded() || !message.is_object()) return {};
-    if (kind_ == AgentKind::Claude)
+    if (agent_streams_json(kind_))
     {
         if (string_at(message, "type") != "control_response") return {};
         const auto &response = child(message, "response");
@@ -507,8 +604,18 @@ std::string AgentModelProbe::line(std::string_view text)
             error_ = string_at(response, "error");
             return {};
         }
-        // "default" is the CLI's own choice; the aliases (opus, sonnet…) follow new releases.
         const auto &entries = child(child(response, "response"), "models");
+        // CodeBuddy Code lists {id, name, description} and names the current one in currentModelId.
+        const auto current = string_at(child(response, "response"), "currentModelId");
+        if (!current.empty() || (entries.is_array() && !entries.empty() && !child(entries[0], "value").is_string()))
+        {
+            for (auto &entry : entries.is_array() ? entries : Json::array())
+                models_.push_back({string_at(entry, "id"), string_at(entry, "name"), string_at(entry, "description"),
+                                   !current.empty() && string_at(entry, "id") == current});
+            finished_ = true;
+            return {};
+        }
+        // Claude Code: "default" is the CLI's own choice; the aliases (opus, sonnet…) follow new releases.
         std::string default_model;
         for (auto &entry : entries.is_array() ? entries : Json::array())
             if (string_at(entry, "value") == "default") default_model = string_at(entry, "resolvedModel");
@@ -575,7 +682,7 @@ std::string AgentModelProbe::line(std::string_view text)
 }
 void AgentModelProbe::end()
 {
-    if (pending_.empty() || models_.empty()) return;
+    if (kind_ != AgentKind::OpenCode || pending_.empty() || models_.empty()) return;
     // Ordered, so variants keep the CLI's low → max order.
     auto object = nlohmann::ordered_json::parse(pending_, nullptr, false);
     pending_.clear();

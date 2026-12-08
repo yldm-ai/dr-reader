@@ -29,9 +29,10 @@ try {
   doc.getElementById('open-settings').click();
   doc.getElementById('app-tab-agent').click();
   check(!doc.getElementById('app-section-agent').hidden && doc.getElementById('app-section-appearance').hidden, 'the AI 助读 tab shows only its group');
-  await until(() => doc.querySelectorAll('#app-agent-status li[data-found]').length === 3, 'agent detection listed');
+  await until(() => doc.querySelectorAll('#app-agent-status li[data-found]').length === 6, 'agent detection listed');
   const status = [...doc.querySelectorAll('#app-agent-status li')].map(item => item.dataset.found);
-  check(status.join() === 'true,false,true', `detected agents shown: ${status}`);
+  check(status.join() === 'true,false,true,true,false,false', `detected agents shown: ${status}`);
+  check(doc.querySelectorAll('#app-agent-status li small')[5].textContent === '未设置路径', 'the custom CLI asks for a path');
   check(doc.querySelector('#app-agent-status li small').textContent.includes('C:/fake/codex.exe'), 'detected path shown');
   const model = doc.getElementById('app-agent-model');
   const trigger = doc.getElementById('app-agent-model-trigger');
@@ -106,7 +107,7 @@ try {
   const detect = doc.getElementById('app-agent-detect');
   detect.click();
   check(detect.disabled && doc.querySelector('#app-agent-status small').textContent === '正在检测…', 'detection runs again');
-  await until(() => !detect.disabled && doc.querySelectorAll('#app-agent-status li[data-found]').length === 3, 'detection finished');
+  await until(() => !detect.disabled && doc.querySelectorAll('#app-agent-status li[data-found]').length === 6, 'detection finished');
   check(probe.requests.filter(item => item.method === 'agent.detect').length === detections + 1, 'detection asked the host again');
   await until(() => [...model.options].some(option => option.value === 'gpt-6-astra'), 're-detection retries the failed model list');
   check(effort.options[0].text === '默认（低）', `codex default effort named: ${effort.options[0].text}`);
@@ -117,6 +118,28 @@ try {
   choose('claude');
   await until(() => trigger.textContent === 'opus[1m]（自定义）');
   check(modelQueries().length === queries, 'model lists are kept for the session');
+
+  // CLI paths: hidden for 自动选择, required for the custom CLI, sent with detection and model queries.
+  const pathRow = doc.getElementById('app-agent-path-row');
+  const pathInput = doc.getElementById('app-agent-path');
+  check(!pathRow.hidden && pathInput.value === '' && pathInput.placeholder === '自动检测', 'a known CLI may be given a path');
+  choose('auto');
+  await until(() => pathRow.hidden, 'automatic choice has no path');
+  choose('custom');
+  await until(() => !pathRow.hidden && doc.getElementById('app-agent-path-hint').textContent.includes('Claude Code'), 'custom CLI explains its protocol');
+  type(pathInput, 'agent.exe');
+  await until(() => [...doc.querySelectorAll('.toast-message')].some(item => item.textContent.includes('绝对路径')), 'relative path rejected');
+  check(!saved().agentPaths?.custom && pathInput.value === '', 'rejected path not saved');
+  const beforePath = probe.requests.filter(item => item.method === 'agent.detect').length;
+  type(pathInput, 'C:\\Tools\\agent.exe');
+  await until(() => saved().agentPaths?.custom === 'C:\\Tools\\agent.exe', 'custom path saved');
+  await until(() => probe.requests.filter(item => item.method === 'agent.detect').length > beforePath &&
+    doc.querySelectorAll('#app-agent-status li')[5]?.dataset.found === 'true', 'detection uses the configured path');
+  check(probe.requests.filter(item => item.method === 'agent.detect').at(-1).params.paths.custom === 'C:\\Tools\\agent.exe', 'paths sent to detection');
+  await until(() => modelQueries().at(-1).params.agent === 'custom' && modelQueries().at(-1).params.paths.custom === 'C:\\Tools\\agent.exe',
+    'the custom CLI lists models from its path');
+  choose('claude');
+  await until(() => trigger.textContent === 'opus[1m]（自定义）' && pathInput.value === '');
   doc.getElementById('application-settings-close').click();
   // A fresh start shows the saved tool, not the select's first option (自动选择).
   agent.value = 'auto';
@@ -161,6 +184,7 @@ try {
   check(Math.abs(formRect.bottom - panelRect.bottom) <= 2, 'composer surface reaches the panel bottom');
   const first = asks()[0].params;
   check(first.agent === 'claude' && first.model === 'opus[1m]' && first.effort === 'turbo', 'configured agent, model and effort sent');
+  check(first.paths?.custom === 'C:\\Tools\\agent.exe', 'configured CLI paths sent with the question');
   check(first.prompt.includes('<selection>\n阅读是一段安静的时光') && first.prompt.includes('读者的问题：这句话想表达什么？'), 'passage and question in prompt');
   check(first.prompt.includes('《阅读与时光》') && first.prompt.includes('<chapter>') && first.prompt.includes('原创的阅读测试文字'), 'book and chapter text in prompt');
 

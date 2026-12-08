@@ -28,7 +28,9 @@ const segmented=(key:string,label:string,options:readonly Option[])=>`<div class
 function dialog(id:string,title:string,eyebrow:string,body:string){return `<dialog id="${id}" class="settings-dialog"><div class="settings-header"><div><span class="eyebrow">${eyebrow}</span><h2>${title}</h2></div><button data-close="${id}" class="icon-button" aria-label="关闭${title}">${icon('close')}</button></div><div class="settings-body">${body}</div></dialog>`;}
 const input=(id:string)=>$<HTMLInputElement>(id);
 const dialogElement=(id:string)=>$<HTMLDialogElement>(id);
-const agents:[AgentId,string][]=[['codex','Codex'],['claude','Claude Code'],['opencode','opencode']];
+const agents:[AgentId,string][]=[['codex','Codex'],['claude','Claude Code'],['opencode','opencode'],['doubao','豆包'],['workbuddy','WorkBuddy'],['custom','自定义 CLI']];
+// Mirrors validate_agent_path: an absolute Windows path to an .exe, .cmd or .bat file.
+const agentPathPattern=/^(?:[A-Za-z]:\\|\\\\)[^\0]*\.(?:exe|cmd|bat)$/i;
 // Mirrors validate_agent_model in engine/src/agent.cpp.
 const agentModelPattern=/^[A-Za-z0-9._:/@+\-[\]]{0,128}$/;
 // Mirrors validate_agent_effort.
@@ -77,13 +79,14 @@ export class SettingsPanel {
  +group('selection','选词与查词',`<div class="app-row app-row-stack">${label('选中文字后的菜单','只显示你常用的操作')}<div class="action-options">${[['highlight','高亮'],['underline','下划线'],['note','记笔记'],['copy','复制文字'],['search','书内搜索'],['drDict','DR Dict 查词典'],['dictionary','跳转查词'],['ask','问 AI']].map(([key,text])=>`<label><input type="checkbox" data-selection-action="${key}">${text}</label>`).join('')}</div></div>
  <div class="app-row app-row-stack">${label('查词网站','点击时通过默认浏览器打开；使用 {text} 表示选中的文字，支持 HTTP / HTTPS')}<div id="dictionary-list"></div><form id="dictionary-form" class="dictionary-form"><input id="dictionary-name" maxlength="32" placeholder="名称，例如：我的词典" aria-label="查词网站名称" required><input id="dictionary-url" type="url" maxlength="2048" placeholder="https://example.com/search?q={text}" aria-label="查词地址模板" required><div class="form-actions"><button id="dictionary-cancel" type="button" class="text-button" hidden>取消编辑</button><button type="submit" class="primary" id="dictionary-submit">添加网站</button></div><p id="dictionary-error" class="inline-error" role="alert" hidden></p></form></div>`)
  +group('agent','AI 助读',`<div class="app-row">${label('回答问题的工具','复用本机已安装并登录的命令行 Agent','app-agent-label')}<div class="agent-control"><button id="app-agent-detect" class="icon-button" type="button" title="重新检测本机工具" aria-label="重新检测本机工具">${icon('refresh')}</button><select id="app-agent" aria-labelledby="app-agent-label"><option value="auto">自动选择</option>${agents.map(([id,name])=>`<option value="${id}">${name}</option>`).join('')}</select></div></div>
+ <div id="app-agent-path-row" class="app-row" hidden>${label('程序路径','<span id="app-agent-path-hint"></span>','app-agent-path-label')}<input id="app-agent-path" class="app-text-input" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="自动检测" aria-labelledby="app-agent-path-label"></div>
  <div class="app-row">${label('模型','<span id="app-agent-model-status"></span>','app-agent-model-label')}<div class="agent-control"><button id="app-agent-model-refresh" class="icon-button" type="button" title="重新查询可用模型" aria-label="重新查询可用模型">${icon('refresh')}</button><select id="app-agent-model" aria-labelledby="app-agent-model-label"></select></div></div>
  <div id="app-agent-model-custom-row" class="app-row" hidden>${label('其他模型','填写该工具能识别的模型名称，按 Enter 保存','app-agent-model-custom-label')}<input id="app-agent-model-custom" class="app-text-input" maxlength="128" spellcheck="false" autocomplete="off" aria-labelledby="app-agent-model-custom-label"></div>
  <div class="app-row">${label('思考强度','<span id="app-agent-effort-status"></span>','app-agent-effort-label')}<div class="agent-control"><select id="app-agent-effort" aria-labelledby="app-agent-effort-label"></select></div></div>
  <div id="app-agent-effort-custom-row" class="app-row" hidden>${label('其他强度','填写该工具能识别的强度名称，按 Enter 保存','app-agent-effort-custom-label')}<input id="app-agent-effort-custom" class="app-text-input" maxlength="32" spellcheck="false" autocomplete="off" aria-labelledby="app-agent-effort-custom-label"></div>
  <label class="app-row checkbox-row">${label('检索整本书','每次提问都允许 AI 在整本书中按需检索、读取相关段落，而不是一次读入全书；关闭时也可在问题里写「全书」或 /全书 单次开启')}<input id="app-agent-book-search" type="checkbox"></label>
  <label class="app-row checkbox-row">${label('联网检索','每次提问都允许 AI 搜索网络、读取网页来补充资料；关闭时也可在问题里写「联网」或 /联网 单次开启')}<input id="app-agent-web-search" type="checkbox"></label>
- <div class="app-row app-row-stack">${label('本机检测','自动选择时，按 Codex、Claude Code、opencode 的顺序使用第一个找到的工具')}<ul id="app-agent-status" class="agent-status"></ul><p class="setting-note">提问时，选中的文字、当前章节阅读位置附近的正文和本次对话会发送给该工具所连接的模型服务。工具在临时目录中以只读方式运行，不会写入你的项目或会话列表；默认不调用任何工具。检索整本书时，全书纯文本会放进这个临时目录，AI 用只读的检索工具读取其中与问题相关的段落（Codex 通过只读沙箱中的命令读取），回答结束后目录即删除。联网检索使用该工具自带的网络搜索，搜索词和读取的网页地址会经由它的服务发出。</p></div>`)
+ <div class="app-row app-row-stack">${label('本机检测','自动选择时，按 Codex、Claude Code、opencode、豆包、WorkBuddy 的顺序使用第一个找到的工具')}<ul id="app-agent-status" class="agent-status"></ul><p class="setting-note">提问时，选中的文字、当前章节阅读位置附近的正文和本次对话会发送给该工具所连接的模型服务。工具在临时目录中以只读方式运行，不会写入你的项目；默认不调用任何工具。豆包没有关闭会话记录的选项，问答可能出现在豆包自己的历史中，其余工具不保存会话。自定义 CLI 须兼容 Claude Code 的 <code>-p --output-format stream-json</code> 协议。检索整本书时，全书纯文本会放进这个临时目录，AI 用只读的检索工具读取其中与问题相关的段落（Codex 通过只读沙箱中的命令读取），回答结束后目录即删除。联网检索使用该工具自带的网络搜索，搜索词和读取的网页地址会经由它的服务发出。</p></div>`)
  +group('about','关于',`<div class="app-row about"><img class="brand-mark" src="${logoUrl}" alt="" width="30" height="32"><span class="app-row-label">DR Reader<small>0.2.0 · 本地阅读与笔记</small></span></div>
  <div class="app-row app-row-stack">${label('数据目录','书库与 SQLite 笔记数据库 reader.sqlite3')}<code id="data-path" class="storage-path"></code></div>`);
  const reading=`<section><h3>阅读方式</h3>${segmented('mode','翻页与滚动',[['paged','左右翻页','paged'],['scroll','上下滚动','scroll']])}${segmented('layout','页面布局',[['single','单页','page-single'],['double','双页','page-double']])}<p class="setting-note">左右翻页：点击正文右侧翻下一页，左侧翻上一页。滚轮和方向键也可翻页；选中文字、点击链接和标注时不会翻页。上下滚动：滚轮连续滚动正文。</p></section><section><h3>页面主题</h3>${themes('reading',readingThemes)}<div class="setting-row texture-row"><span id="setting-background-label">背景</span><div class="theme-textures" role="radiogroup" aria-labelledby="setting-background-label">${readingBackgrounds.map(([value,text])=>`<button type="button" class="theme-texture" role="radio" data-setting-background="${value}" aria-checked="false"><span class="theme-texture-sample"></span><span>${text}</span></button>`).join('')}</div></div><p class="setting-note">只影响阅读页面，应用外观在应用设置中单独调整。</p></section>
@@ -121,6 +124,8 @@ export class SettingsPanel {
  this.selectControls.set('agent',new SelectControl($<HTMLSelectElement>('app-agent')));
  $('app-agent').onchange=()=>{this.customChoice={model:false,effort:false};this.update('application',{agent:$<HTMLSelectElement>('app-agent').value as AgentChoice});this.loadAgentModels();};
  $('app-agent-detect').onclick=()=>this.detectAgents(true);
+ $('app-agent-path').onchange=()=>this.saveAgentPath();
+ $('app-agent-path').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();this.saveAgentPath();}};
  $('app-agent-book-search').onchange=()=>this.update('application',{agentBookSearch:input('app-agent-book-search').checked});
  $('app-agent-web-search').onchange=()=>this.update('application',{agentWebSearch:input('app-agent-web-search').checked});
  this.selectControls.set('agent-model',new SelectControl($<HTMLSelectElement>('app-agent-model'),{placeholder:'搜索模型',count:n=>`${n} 个模型，输入名称缩小范围`,empty:'没有匹配的模型'}));
@@ -181,6 +186,11 @@ export class SettingsPanel {
   * model (or the CLI's default model). 自动选择 has no single CLI to configure.
   */
  syncAgent(){const a=this.value!.application,agent=a.agent||'auto',auto=agent==='auto';
+ // 自动选择 has no single CLI to point at; the custom CLI is only found through its path.
+ $('app-agent-path-row').hidden=auto;
+ $('app-agent-path-hint').textContent=agent==='custom'?'兼容 Claude Code 协议的 .exe / .cmd / .bat，填写绝对路径':'留空时在本机自动查找，也可指定 .exe / .cmd / .bat';
+ input('app-agent-path').placeholder=agent==='custom'?'C:\\Tools\\my-agent.exe':'自动检测';
+ if(document.activeElement!==input('app-agent-path'))input('app-agent-path').value=auto?'':a.agentPaths?.[agent]??'';
  input('app-agent-book-search').checked=Boolean(a.agentBookSearch);input('app-agent-web-search').checked=Boolean(a.agentWebSearch);
  // The saved tool is shown on every open, not only the select's first option.
  $<HTMLSelectElement>('app-agent').value=agent;this.selectControls.get('agent')?.sync();
@@ -207,7 +217,7 @@ export class SettingsPanel {
  /** Asks the chosen CLI for its models once per session; the refresh button asks again. */
  loadAgentModels(force=false){const agent=this.value?.application.agent||'auto';if(agent==='auto')return;const known=this.agentModels.get(agent);if(known?.loading||(known?.models&&!force))return;
  this.agentModels.set(agent,{...known,loading:true});this.syncAgent();
- call<{models:AgentModelInfo[]}>('agent.models',{agent}).then(result=>this.agentModels.set(agent,{models:result.models}),error=>this.agentModels.set(agent,{models:known?.models,error:errorMessage(error)})).finally(()=>this.syncAgent());}
+ call<{models:AgentModelInfo[]}>('agent.models',{agent,paths:this.value!.application.agentPaths??{}}).then(result=>this.agentModels.set(agent,{models:result.models}),error=>this.agentModels.set(agent,{models:known?.models,error:errorMessage(error)})).finally(()=>this.syncAgent());}
  chooseAgentOption(kind:'model'|'effort'){const agent=this.value!.application.agent||'auto';if(agent==='auto')return;const value=$<HTMLSelectElement>(`app-agent-${kind}`).value;
  if(value===CUSTOM_CHOICE){this.customChoice[kind]=true;this.syncAgent();input(`app-agent-${kind}-custom`).focus();input(`app-agent-${kind}-custom`).select();return;}
  this.customChoice[kind]=false;this.saveAgentOption(agent,kind,value);}
@@ -216,6 +226,11 @@ export class SettingsPanel {
  if(!pattern.test(value)){toast(message,'error');field.value=(kind==='model'?a.agentModels:a.agentEfforts)?.[agent]??'';return;}
  this.customChoice[kind]=false;field.blur();this.saveAgentOption(agent,kind,value);this.syncAgent();}
  /** A new model drops a saved effort it is known not to accept. */
+ /** Saves the chosen CLI's executable path, then finds the tools and lists its models again. */
+ saveAgentPath(){const a=this.value!.application,agent=a.agent||'auto';if(agent==='auto')return;const field=input('app-agent-path'),value=field.value.trim();
+ if((a.agentPaths?.[agent]??'')===value)return;
+ if(value&&!agentPathPattern.test(value)){toast('请填写 .exe、.cmd 或 .bat 文件的绝对路径','error');field.value=a.agentPaths?.[agent]??'';return;}
+ field.value=value;this.update('application',{agentPaths:{...a.agentPaths,[agent]:value}});this.agentModels.delete(agent);this.detectAgents(true);this.loadAgentModels();}
  saveAgentOption(agent:AgentId,kind:'model'|'effort',value:string){const a=this.value!.application;
  if(kind==='effort'){this.update('application',{agentEfforts:{...a.agentEfforts,[agent]:value}});return;}
  const models=this.agentModels.get(agent)?.models,model=value?models?.find(m=>m.id===value):models?.find(m=>m.default),effort=a.agentEfforts?.[agent]??'';
@@ -229,7 +244,8 @@ export class SettingsPanel {
  detectAgents(manual=false){const list=$('app-agent-status'),button=$<HTMLButtonElement>('app-agent-detect');if(button.disabled)return;
  if(manual||!list.childElementCount)list.innerHTML='<li><small>正在检测…</small></li>';button.disabled=true;
  if(manual)for(const [id,state] of this.agentModels)if(state.error&&!state.loading)this.agentModels.delete(id);
- call<Record<AgentId,{path:string}|null>>('agent.detect').then(found=>{list.replaceChildren(...agents.map(([id,name])=>{const item=document.createElement('li');item.dataset.found=String(Boolean(found[id]));item.innerHTML=`<span>${name}</span><small>${found[id]?`已找到 · ${escape(found[id]!.path)}`:'未找到'}</small>`;return item;}));},error=>{list.innerHTML=`<li><small>${escape(errorMessage(error))}</small></li>`;})
+ const paths=this.value?.application.agentPaths??{};
+call<Record<AgentId,{path:string}|null>>('agent.detect',{paths}).then(found=>{list.replaceChildren(...agents.map(([id,name])=>{const item=document.createElement('li');item.dataset.found=String(Boolean(found[id]));item.innerHTML=`<span>${name}</span><small>${found[id]?`已找到 · ${escape(found[id]!.path)}`:paths[id]?'指定的路径不存在':id==='custom'?'未设置路径':'未找到'}</small>`;return item;}));},error=>{list.innerHTML=`<li><small>${escape(errorMessage(error))}</small></li>`;})
  .finally(()=>{button.disabled=false;if(manual){this.syncAgent();this.loadAgentModels();}});}
  renderDictionaries(){const dictionaries=this.value!.application.dictionaries;const signature=JSON.stringify(dictionaries);if(signature===this.dictionarySignature)return;this.dictionarySignature=signature;const root=$('dictionary-list');root.replaceChildren();for(const dictionary of dictionaries){const row=document.createElement('div');row.className='dictionary-row';row.innerHTML=`<label><input type="checkbox" ${dictionary.enabled?'checked':''}><span><strong>${escape(dictionary.name)}</strong><small>${escape(dictionary.url)}</small></span></label><button class="icon-button" aria-label="编辑 ${escape(dictionary.name)}">${icon('edit')}</button><button class="icon-button" aria-label="移除 ${escape(dictionary.name)}">${icon('delete')}</button>`;row.querySelector('input')!.onchange=e=>this.update('application',{dictionaries:this.value!.application.dictionaries.map(d=>d.id===dictionary.id?{...d,enabled:(e.target as HTMLInputElement).checked}:d)});const buttons=row.querySelectorAll('button');buttons[0].onclick=()=>{this.editingDictionary=dictionary.id;input('dictionary-name').value=dictionary.name;input('dictionary-url').value=dictionary.url;$('dictionary-submit').textContent='保存网站';$('dictionary-cancel').hidden=false;$('dictionary-name').focus();};buttons[1].onclick=()=>{this.update('application',{dictionaries:this.value!.application.dictionaries.filter(d=>d.id!==dictionary.id)});if(this.editingDictionary===dictionary.id)this.clearDictionary();};root.append(row);}}
  clearDictionary(){this.editingDictionary=null;$<HTMLFormElement>('dictionary-form').reset();$('dictionary-submit').textContent='添加网站';$('dictionary-cancel').hidden=true;$('dictionary-error').hidden=true;}

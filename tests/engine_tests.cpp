@@ -355,6 +355,108 @@ void agent_checks()
                     models[1].efforts.empty() && models[2].name == "plain/model-without-details",
                 "opencode models: names and variants in the CLI's order");
     }
+    // 豆包, WorkBuddy (CodeBuddy Code) and a custom stream-json CLI.
+    {
+        auto has = [](const std::vector<std::string> &args, const std::string &value) {
+            return std::find(args.begin(), args.end(), value) != args.end();
+        };
+        for (auto id : {"doubao", "workbuddy", "custom"})
+            require(dr::agent_kind(id) && std::string(dr::agent_id(*dr::agent_kind(id))) == id, "new agent ids round-trip");
+        require(!dr::agent_kind("codebuddy") && dr::agent_executables(AgentKind::WorkBuddy).front() == "codebuddy" &&
+                    dr::agent_executables(AgentKind::Custom).empty() && dr::agent_executables(AgentKind::Doubao) == std::vector<std::string_view>{"doubao"},
+                "executables: WorkBuddy runs codebuddy, the custom CLI has no name to search for");
+
+        auto doubao = dr::agent_arguments(AgentKind::Doubao, "doubao-seed", "high");
+        require(doubao == std::vector<std::string>{"acp", "serve", "--permission-mode", "plan", "--model", "doubao-seed", "--effort", "high"},
+                "doubao runs its ACP server in plan mode with model and effort as options");
+        require(dr::agent_arguments(AgentKind::Doubao, "") == std::vector<std::string>{"acp", "serve", "--permission-mode", "plan"},
+                "doubao keeps its defaults");
+        auto buddy = dr::agent_arguments(AgentKind::WorkBuddy, "hy4std", "high", {}, {true, true});
+        require(has(buddy, "-p") && has(buddy, "stream-json") && has(buddy, "--no-session-persistence") && has(buddy, "--strict-mcp-config") &&
+                    has(buddy, "Read,Grep,Glob,WebSearch,WebFetch") && has(buddy, "hy4std") && !has(buddy, "--effort") &&
+                    !has(buddy, "--disable-slash-commands"),
+                "workbuddy uses the stream-json flags CodeBuddy Code accepts");
+        require(has(dr::agent_arguments(AgentKind::Claude, ""), "--disable-slash-commands"), "claude still disables slash commands");
+        auto custom = dr::agent_arguments(AgentKind::Custom, "m", "low");
+        require(has(custom, "--effort") && !has(custom, "--disable-slash-commands"), "custom CLI gets the common flags");
+        for (auto kind : {AgentKind::Doubao, AgentKind::WorkBuddy, AgentKind::Custom})
+            for (auto &arg : dr::agent_arguments(kind, "anthropic/claude-sonnet-5", "high", {}, {true, true}))
+                require(arg.find_first_of("&|<>^%!\"") == arg.npos, "new agent arguments are cmd-safe");
+        auto env = dr::agent_environment(AgentKind::WorkBuddy);
+        for (auto key : {"CODEBUDDY_DISABLE_AUTO_MEMORY", "CODEBUDDY_DISABLE_PARENT_MEMORY", "CODEBUDDY_SKIP_GIT_BASH_CHECK"})
+            require(std::any_of(env.begin(), env.end(), [&](auto &pair) { return pair.first == key && pair.second == "1"; }),
+                    "workbuddy memory and Git Bash prompt are off");
+
+        // 豆包 over ACP: no session options, permission requests declined.
+        dr::AgentStream acp(AgentKind::Doubao);
+        require(acp.interactive() && requests(acp.start("问题", "doubao-seed", "high", "C:/tmp/work"))[0]["method"] == "initialize",
+                "doubao initializes ACP");
+        acp.line(R"({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}})");
+        require(requests(acp.take_reply())[0]["method"] == "session/new", "doubao opens a session");
+        acp.line(R"({"jsonrpc":"2.0","id":2,"result":{"sessionId":"s1"}})");
+        auto prompt = requests(acp.take_reply());
+        require(prompt.size() == 1 && prompt[0]["method"] == "session/prompt" && prompt[0]["id"] == 5,
+                "doubao asks right away: model and effort were command-line options");
+        auto permission = requests((acp.line(R"({"jsonrpc":"2.0","id":9,"method":"session/request_permission","params":{}})"), acp.take_reply()));
+        require(permission[0]["result"]["outcome"]["outcome"] == "cancelled", "doubao permissions are declined");
+        auto answer = texts(acp.line(R"({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"答"}}}})"));
+        acp.line(R"({"jsonrpc":"2.0","id":5,"result":{"stopReason":"end_turn"}})");
+        require(answer == "答" && acp.succeeded(), "doubao streams and completes");
+        dr::AgentStream lost(AgentKind::Doubao);
+        lost.start("问题", "", "", "C:/tmp/work");
+        lost.line(R"({"jsonrpc":"2.0","id":2,"result":{}})");
+        require(lost.failed() && lost.last_error() == "豆包 没有创建会话", "doubao failures name the CLI");
+
+        // WorkBuddy answers like Claude Code.
+        dr::AgentStream stream(AgentKind::WorkBuddy);
+        require(!stream.interactive() && stream.start("问题") == "问题", "workbuddy reads the prompt from stdin");
+        auto text = texts(stream.line(R"({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"好"}},"parent_tool_use_id":null})"));
+        stream.line(R"({"type":"result","subtype":"success","is_error":false,"result":"好"})");
+        require(text == "好" && stream.succeeded(), "workbuddy stream-json answer");
+
+        // Model lists.
+        dr::AgentModelProbe doubao_models(AgentKind::Doubao);
+        require(doubao_models.arguments() == std::vector<std::string>{"model", "list", "--json"} && !doubao_models.interactive() &&
+                    doubao_models.start().empty(),
+                "doubao lists models with `doubao model list --json`");
+        for (auto line : {"{\"type\":\"result\",\"is_error\":false,", "\"result\":{\"models\":[{\"id\":\"seed\",\"name\":\"Seed\",\"is_default\":true,",
+                          "\"efforts\":[\"low\",\"high\"],\"default_effort\":\"low\"},{\"id\":\"bad id\",\"name\":\"x\"}]}}"})
+            doubao_models.line(line);
+        auto listed = doubao_models.models();
+        require(doubao_models.finished() && listed.size() == 1 && listed[0].id == "seed" && listed[0].is_default &&
+                    listed[0].efforts == std::vector<std::string>{"low", "high"} && listed[0].default_effort == "low",
+                "doubao models, also when the JSON spans lines");
+        dr::AgentModelProbe doubao_error(AgentKind::Doubao);
+        doubao_error.line(R"({"type":"result","is_error":true,"result":"未登录"})");
+        require(doubao_error.failed() && doubao_error.error() == "未登录", "doubao discovery error");
+        dr::AgentModelProbe buddy_models(AgentKind::WorkBuddy);
+        auto probe_args = buddy_models.arguments();
+        require(buddy_models.interactive() && has(probe_args, "--no-session-persistence") && !has(probe_args, "--disable-slash-commands"),
+                "workbuddy lists models through the initialize control request");
+        buddy_models.line(R"({"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"id":"hy4std","name":"Hy4"},{"id":"glm-5","name":"GLM-5","description":"x"}],"currentModelId":"glm-5"}}})");
+        auto buddy_list = buddy_models.models();
+        require(buddy_models.finished() && buddy_list.size() == 2 && !buddy_list[0].is_default && buddy_list[1].is_default &&
+                    buddy_list[1].description == "x",
+                "workbuddy models: id/name entries, the current one is the default");
+        dr::AgentModelProbe custom_models(AgentKind::Custom);
+        custom_models.line(R"({"type":"control_response","response":{"subtype":"success","request_id":"models","response":{"models":[{"value":"default","resolvedModel":"m1"},{"value":"m1","resolvedModel":"m1","displayName":"M1"}]}}})");
+        require(custom_models.models().size() == 1 && custom_models.models()[0].is_default, "custom CLI may list models the Claude Code way");
+
+        // Paths the user configures.
+        dr::validate_agent_path({});
+        dr::validate_agent_path(L"C:\\Tools\\doubao.exe");
+        dr::validate_agent_path(L"D:\\npm\\codebuddy.CMD");
+        rejects([] { dr::validate_agent_path(L"doubao.exe"); }, "relative CLI path");
+        rejects([] { dr::validate_agent_path(L"C:\\Tools\\script.ps1"); }, "CLI path must be exe/cmd/bat");
+        auto paths = dr::patch_settings(dr::default_settings(),
+                                        {{"application", {{"agent", "custom"}, {"agentPaths", {{"custom", "C:/工具/agent.exe"}, {"doubao", ""}}}}}});
+        auto reloaded = dr::parse_settings_toml(dr::format_settings_toml(paths));
+        require(reloaded["application"]["agent"] == "custom" && reloaded["application"]["agentPaths"]["custom"] == "C:/工具/agent.exe" &&
+                    reloaded["application"]["agentPaths"]["doubao"] == "" && reloaded["application"]["agentModels"]["workbuddy"] == "",
+                "CLI paths survive the TOML round trip");
+        rejects([] { dr::patch_settings(dr::default_settings(), {{"application", {{"agentPaths", {{"custom", "agent.exe"}}}}}}); }, "relative path setting");
+        rejects([] { dr::patch_settings(dr::default_settings(), {{"application", {{"agentPaths", {{"custom", 3}}}}}}); }, "path setting is a string");
+    }
 }
 } // namespace
 int main()

@@ -139,9 +139,19 @@ export function lineBoxes(range: Range, frame: DOMRect): Box[] {
     part.setStart(node, node === range.startContainer ? range.startOffset : 0);
     part.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
     if (part.collapsed) continue;
+    // A text rect spans the fallback font's whole content area (for CJK fonts often ~1.3em, reaching
+    // into the next line), while pdf.js sizes each span to 1em from the PDF font's ascent: baseline
+    // minus ascent to baseline plus descent (TextLayer #appendText, `.textLayer { line-height: 1 }`).
+    // The span's box is therefore the glyphs' real band; clamp the rect to it vertically.
+    const span = node.parentElement?.getBoundingClientRect();
     for (const rect of part.getClientRects()) {
       if (rect.width < .5 || rect.height < .5) continue;
-      rects.push({ left: rect.left - frame.left, top: rect.top - frame.top, right: rect.right - frame.left, bottom: rect.bottom - frame.top });
+      let top = rect.top, bottom = rect.bottom;
+      if (span && span.height >= .5) {
+        const clampedTop = Math.max(top, span.top), clampedBottom = Math.min(bottom, span.bottom);
+        if (clampedBottom - clampedTop >= .5) { top = clampedTop; bottom = clampedBottom; }
+      }
+      rects.push({ left: rect.left - frame.left, top: top - frame.top, right: rect.right - frame.left, bottom: bottom - frame.top });
     }
   }
   return mergeLines(rects);

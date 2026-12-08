@@ -91,6 +91,25 @@ try {
   // content with the text layer's own parameters (pdf-marks.ts), with line ends as "\n".
   const marks = await import('/web/pdf-marks.ts');
   const { openPdf } = await import('/web/pdf-document.ts');
+  {
+    // A CJK span sized like pdf.js's (1em, line-height 1): the fallback font's text rect is taller
+    // than the span and runs past its bottom; mark boxes keep to the span, so underlines do not
+    // drop into the next line.
+    const holder = document.createElement('div');
+    holder.style.cssText = 'position:absolute;left:0;top:0;width:400px;height:100px;line-height:1';
+    const span = document.createElement('span');
+    span.style.cssText = 'position:absolute;left:10px;top:30px;white-space:pre;font:20px "Microsoft YaHei","Noto Sans CJK SC",sans-serif;line-height:1';
+    span.textContent = '真理存在你心中';
+    holder.append(span);
+    document.body.append(holder);
+    const range = document.createRange();
+    range.selectNodeContents(span.firstChild);
+    const raw = range.getClientRects()[0], box = span.getBoundingClientRect();
+    const [line] = marks.lineBoxes(range, holder.getBoundingClientRect());
+    check(raw.bottom > box.bottom + 1, `the fixture font's text rect overhangs the span (${raw.bottom} vs ${box.bottom})`);
+    check(Math.abs(line.top - 30) < .5 && Math.abs(line.bottom - 50) < .5, `the line box keeps to the span: ${JSON.stringify(line)}`);
+    holder.remove();
+  }
   const pdf = await openPdf(book);
   view.goto(0);
   for (const pageNumber of [1, 2]) {
@@ -146,6 +165,13 @@ try {
   check(hit?.classList.contains('dr-pdf-hit') && !hit.style.background, 'a note without a mark has invisible blocks for hover');
   await until(() => document.querySelector('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]'), 'underline on page 2');
   check(document.querySelectorAll('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]').length === 2, 'an underline per line');
+  // Underlines sit at the text spans' bottoms (the PDF font's descent), not the fallback font's
+  // taller content box, which for CJK fonts reaches into the next line.
+  const spans2 = [...document.querySelectorAll('.page[data-page-number="2"] .textLayer span')].map(span => span.getBoundingClientRect());
+  for (const line of document.querySelectorAll('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]')) {
+    const top = line.getBoundingClientRect().top;
+    check(spans2.some(span => top >= span.bottom - 1 && top <= span.bottom + 3), `underline at ${top} sits under a span: ${spans2.map(span => span.bottom).join(',')}`);
+  }
   // Zoom re-renders the pages: marks come back, still over their words.
   document.querySelector('.pdf-view').style.width = '700px';
   await until(() => {

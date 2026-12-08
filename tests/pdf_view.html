@@ -1,4 +1,6 @@
 <!doctype html>
+<!-- zh-CN like the app's index.html: the text layer must not inherit it (see the alignment check). -->
+<html lang="zh-CN">
 <meta charset="utf-8">
 <title>PDF reading regression</title>
 <!-- Absolute paths: web/pdf-document.ts finds pdf.js's assets at <base>/pdfjs/ (scripts/test-browser.ts routes them). -->
@@ -55,6 +57,25 @@ try {
   check(view.turn(-1) && view.position().page === 1, 'previous page');
   await until(() => document.querySelector('.page[data-page-number="2"] .textLayer span'), 'text layer');
   check(document.querySelector('.page[data-page-number="2"] .textLayer').textContent.includes('bravo'), 'selectable text layer');
+  {
+    // The app's page is zh-CN. pdf.js sizes spans by measuring them in a canvas with the PDF's
+    // own language (none here); spans inheriting zh-CN resolved the generic font to a CJK face
+    // with wider Latin letters and ran past the printed words, so selections drifted.
+    const container = document.getElementById('pdf-container');
+    check(container.lang === '', `the text layer takes the PDF's language, not the app's: "${container.lang}"`);
+    const line = [...document.querySelectorAll('.page[data-page-number="2"] .textLayer span')].find(item => item.textContent.length > 8);
+    const style = getComputedStyle(line), measure = document.createElement('canvas');
+    measure.lang = ''; document.body.append(measure);
+    const ctx = measure.getContext('2d');
+    ctx.font = `${style.fontSize} ${style.fontFamily}`;
+    const expected = ctx.measureText(line.textContent).width;
+    measure.remove();
+    const transform = line.style.transform;
+    line.style.transform = 'none';
+    const laid = line.getBoundingClientRect().width;
+    line.style.transform = transform;
+    check(Math.abs(laid - expected) < 1, `text-layer spans lay out at pdf.js's measured width: ${laid} vs ${expected}`);
+  }
 
   // Selection reaches the reader with the page's text.
   const selected = [];

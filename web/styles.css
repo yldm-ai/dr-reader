@@ -3436,9 +3436,9 @@ body[data-animations="false"] .reader-footer { transition: none; }
    text layer; PdfView finds marks and tips by position. */
 .pdf-container .dr-pdf-marks { position: absolute; inset: 0; z-index: 0; pointer-events: none; mix-blend-mode: multiply; }
 .pdf-container .dr-pdf-mark { position: absolute; border-radius: 1px; }
-/* The block's top is the measured glyph bottom, which runs about .5px past the ink; the margin makes
-   the visible gap the 设置 → 标注 value (--pdf-underline-gap, default 1px). */
-.pdf-container .dr-pdf-underline { height: 2px; margin-top: calc(var(--pdf-underline-gap, 1px) - .5px); border-radius: 0; }
+/* The block's top is the measured glyph bottom; the margin is the 设置 → 标注 gap
+   (--pdf-underline-gap, default 1px), checked on a Chinese and an English book. */
+.pdf-container .dr-pdf-underline { height: 2px; margin-top: var(--pdf-underline-gap, 1px); border-radius: 0; }
 .pdf-container .dr-pdf-note-tip { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -3px; font: normal 400 14px/14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; text-align: center; }
 .pdf-container .dr-pdf-note-tip-svg { background: currentColor; mask: var(--tip-mask) center / contain no-repeat; }
 .pdf-container[data-over-tip] .textLayer { cursor: pointer; }

@@ -6,6 +6,21 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer, ScrollMode, SpreadMode } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
+
+/**
+ * The document's /Lang as pdf.js's text layer sees it: a page's text content carries it
+ * (getTextContent `lang`). Empty when the PDF names none. The stream is read to its end:
+ * cancelling it early makes pdf.js close an errored stream and report an unhandled error.
+ */
+async function documentLanguage(pdf: PDFDocumentProxy): Promise<string> {
+  try {
+    const content = await (await pdf.getPage(1)).getTextContent();
+    const lang = (content as { lang?: string | null }).lang;
+    return typeof lang === 'string' ? lang : '';
+  } catch {
+    return '';
+  }
+}
 import { openPdf, pageText } from './pdf-document.ts';
 import { pageAnchors, paintPage, pageOf } from './pdf-marks.ts';
 import type { PageAnchor, PageMarks } from './pdf-marks.ts';
@@ -72,6 +87,9 @@ export class PdfView {
   get pages(): number { return this.pdf?.numPages ?? 0; }
   get open(): boolean { return Boolean(this.viewer); }
 
+  /** Restores the app's language once no PDF is shown. */
+  private resetLanguage(): void { this.container.removeAttribute('lang'); }
+
   async load(book: Book, layout: PdfLayout, page: number, ratio: number): Promise<void> {
     this.close();
     const pdf = await openPdf(book);
@@ -96,6 +114,12 @@ export class PdfView {
     bus.on('textlayerrendered', repaint);
     bus.on('pagerendered', repaint);
     const ready = new Promise<void>(resolve => bus.on('pagesinit', () => resolve(), { once: true }));
+    // pdf.js sizes every text-layer span by measuring it in a canvas tagged with the document's
+    // /Lang, or with no language (TextLayer #getCtx). The spans must resolve fonts the same way;
+    // inheriting the app's zh-CN turned the generic `serif` into a CJK face with wide Latin
+    // letters, so English lines ran about a fifth past the printed text and selections drifted.
+    this.container.lang = '';
+    void documentLanguage(pdf).then(lang => { if (this.pdf === pdf) this.container.lang = lang; });
     viewer.setDocument(pdf);
     links.setDocument(pdf, null);
     await ready;
@@ -112,6 +136,7 @@ export class PdfView {
     this.bus = null;
     void this.pdf?.loadingTask.destroy();
     this.pdf = null;
+    this.resetLanguage();
     this.texts.clear();
     this.marks.clear();
     this.annotations = [];

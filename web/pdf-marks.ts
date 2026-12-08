@@ -153,7 +153,9 @@ export function lineBoxes(range: Range, frame: DOMRect): Box[] {
         const clampedTop = Math.max(top, span.top), clampedBottom = Math.min(bottom, span.bottom);
         if (clampedBottom - clampedTop >= .5) { top = clampedTop; bottom = clampedBottom; }
       }
-      const ink = below === null ? bottom : Math.min(bottom, top + below * (bottom - top));
+      // `below` is a fraction of pdf.js's span box (its baseline is placed in that box), not of the
+      // text rect, whose height depends on the fallback face the characters happen to use.
+      const ink = below === null || !span ? bottom : Math.min(span.bottom, span.top + below * span.height);
       rects.push({ left: rect.left - frame.left, top: top - frame.top, right: rect.right - frame.left, bottom: bottom - frame.top, ink: ink - frame.top });
     }
   }
@@ -172,7 +174,8 @@ const inkCache = new Map<string, number>();
  */
 function inkBottom(span: HTMLElement, text: string): number | null {
   const style = getComputedStyle(span);
-  const lang = span.closest<HTMLElement>('[lang]')?.lang ?? '';
+  // The language pdf.js measured with (pdf-view.ts sets it on the container; empty means none).
+  const tagged = span.closest<HTMLElement>('[lang]'), lang = tagged?.lang ?? '';
   const key = `${style.fontFamily}\u0000${style.fontStyle}\u0000${style.fontWeight}\u0000${lang}\u0000${text}`;
   const cached = inkCache.get(key);
   if (cached !== undefined) return Number.isNaN(cached) ? null : cached;
@@ -180,11 +183,17 @@ function inkBottom(span: HTMLElement, text: string): number | null {
   let result = NaN;
   if (measurer) {
     const size = 100;
-    (measurer as CanvasRenderingContext2D & { lang?: string }).lang = lang || 'inherit';
-    measurer.font = `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`;
-    const font = measurer.measureText('');
+    const context = measurer as CanvasRenderingContext2D & { lang?: string };
+    context.font = `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`;
+    // The baseline comes from the font box pdf.js used, so it is measured in pdf.js's language.
+    context.lang = tagged ? lang : 'inherit';
+    const font = context.measureText('');
     const ascent = font.fontBoundingBoxAscent, descent = Math.abs(font.fontBoundingBoxDescent);
-    const ink = measurer.measureText(text.trim() || text).actualBoundingBoxDescent;
+    // How far the printed glyphs reach below it is a property of the book's own fonts, which the
+    // generic fallback only approximates. The app's language (zh-CN) picks the CJK face whose
+    // shapes match the printed characters; it was checked to leave the 1px default gap on real books.
+    context.lang = document.documentElement.lang || 'inherit';
+    const ink = context.measureText(text.trim() || text).actualBoundingBoxDescent;
     if (ascent > 0 && Number.isFinite(ink)) result = Math.min(1, Math.max(0, (ascent + Math.max(0, ink)) / (ascent + descent)));
   }
   if (inkCache.size > 2000) inkCache.clear();

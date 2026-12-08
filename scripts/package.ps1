@@ -1,19 +1,21 @@
-param([string]$Configuration = 'Release')
+# BuildDirectory: the CMake build to install from (relative to the project), e.g. a separate release
+# build while a development copy of the app is running from build/.
+param([string]$Configuration = 'Release', [string]$BuildDirectory = 'build')
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 $outputDirectory = Join-Path $projectRoot 'out/DRReader'
-cmake --install "$projectRoot/build" --config $Configuration --component Runtime --prefix $outputDirectory
+cmake --install "$projectRoot/$BuildDirectory" --config $Configuration --component Runtime --prefix $outputDirectory
 if ($LASTEXITCODE) { throw 'Install failed' }
 $licensesDirectory = Join-Path $outputDirectory 'licenses'
 New-Item -ItemType Directory -Force $licensesDirectory | Out-Null
 $dependencyLicenses = @{
  'python-html-entities.txt' = 'licenses/python-html-entities.txt'
- 'pugixml.txt' = 'build/_deps/pugixml-src/LICENSE.md'
- 'nlohmann-json.txt' = 'build/_deps/json-src/LICENSE.MIT'
- 'tomlplusplus.txt' = 'build/_deps/tomlplusplus-src/LICENSE'
- 'miniz.txt' = 'build/_deps/miniz-src/LICENSE'
- 'webview2.txt' = 'build/_deps/webview2-src/LICENSE.txt'
- 'webview2-notice.txt' = 'build/_deps/webview2-src/NOTICE.txt'
+ 'pugixml.txt' = "$BuildDirectory/_deps/pugixml-src/LICENSE.md"
+ 'nlohmann-json.txt' = "$BuildDirectory/_deps/json-src/LICENSE.MIT"
+ 'tomlplusplus.txt' = "$BuildDirectory/_deps/tomlplusplus-src/LICENSE"
+ 'miniz.txt' = "$BuildDirectory/_deps/miniz-src/LICENSE"
+ 'webview2.txt' = "$BuildDirectory/_deps/webview2-src/LICENSE.txt"
+ 'webview2-notice.txt' = "$BuildDirectory/_deps/webview2-src/NOTICE.txt"
  'stpageflip.txt' = 'web/vendor/page-flip/LICENSE'
  'grabfold.txt' = 'web/vendor/grabfold/LICENSE'
  'material-symbols.txt' = 'node_modules/@material-symbols/svg-400/LICENSE'

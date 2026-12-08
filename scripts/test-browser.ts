@@ -500,7 +500,7 @@ try {
         await capture('application-settings-dark.png');
         // Application settings: a caption bar over vertical tabs, each showing one group on its own.
         const shown = () => app.evaluate(() => [...document.querySelectorAll<HTMLElement>('.app-section')].filter(section => !section.hidden).map(section => section.id));
-        for (const section of ['selection', 'agent', 'about', 'appearance']) {
+        for (const section of ['selection', 'marks', 'agent', 'about', 'appearance']) {
           await app.locator(`#app-tab-${section}`).click();
           const visible = await shown();
           if (visible.join() !== `app-section-${section}`) throw Error(`tab ${section} must show only its group: ${visible}`);
@@ -508,7 +508,7 @@ try {
         await app.locator('#app-tab-appearance').focus();
         await page.keyboard.press('ArrowDown');
         await page.keyboard.press('ArrowDown');
-        if ((await shown()).join() !== 'app-section-agent' || !await app.evaluate(() => document.activeElement?.id === 'app-tab-agent'))
+        if ((await shown()).join() !== 'app-section-marks' || !await app.evaluate(() => document.activeElement?.id === 'app-tab-marks'))
           throw Error('arrow keys must move between settings tabs');
         await page.keyboard.press('End');
         if ((await shown()).join() !== 'app-section-about') throw Error('End must select the last settings tab');
@@ -535,7 +535,7 @@ try {
           const bar = document.querySelector('.app-settings-indicator')!.getBoundingClientRect();
           return dialog.matches(':modal') && caption.height === 38 && caption.width >= dialog.getBoundingClientRect().width - 2 &&
             close.top >= caption.top && close.bottom <= caption.bottom && close.right <= caption.right && scroll.top >= caption.bottom &&
-            document.querySelectorAll('.app-settings-tab').length === 4 && bar.width === 3 &&
+            document.querySelectorAll('.app-settings-tab').length === 5 && bar.width === 3 &&
             Math.abs(bar.left + bar.width / 2 - tab.left) < 0.5 && Math.abs(bar.top + bar.height / 2 - (tab.top + tab.height / 2)) < 0.5 &&
             document.querySelector('#app-tab-agent .fluent-icon, #app-tab-agent .material-icon') !== null;
         })) throw Error('settings caption, close button, tabs and selected-tab bar are laid out as designed');

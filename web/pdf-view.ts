@@ -165,7 +165,9 @@ export class PdfView {
       for (const block of layer.querySelectorAll<HTMLElement>(selector)) {
         const rect = block.getBoundingClientRect();
         // Underlines are thin: their passage is the line above them, as far as a click goes.
-        const top = block.classList.contains('dr-pdf-underline') ? rect.top - 18 : rect.top;
+        // pdf-marks.ts keeps the line's top as a fraction of the page; the gap below it is a setting.
+        const page = block.dataset.lineTop ? block.parentElement?.getBoundingClientRect() : undefined;
+        const top = page ? page.top + Number(block.dataset.lineTop) * page.height : rect.top;
         if (x >= rect.left - slack && x <= rect.right + slack && y >= top - slack && y <= rect.bottom + slack) found = block.dataset.id!;
       }
     return found;

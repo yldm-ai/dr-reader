@@ -266,8 +266,9 @@ export function paintPage(page: HTMLElement, annotations: readonly Annotation[])
       block.style.left = percent(box.left, frame.width);
       block.style.width = percent(box.right - box.left, frame.width);
       if (annotation.style === 'underline') {
-        // Just under the glyphs (the stylesheet's margin leaves about 1px), not at the font box's bottom.
+        // Just under the glyphs (the stylesheet's margin adds the --pdf-underline-gap setting), not at the font box's bottom.
         block.style.top = percent(box.ink ?? box.bottom, frame.height);
+        block.dataset.lineTop = String(box.top / frame.height);
         block.style.background = colors.ink;
       } else {
         block.style.top = percent(box.top, frame.height);

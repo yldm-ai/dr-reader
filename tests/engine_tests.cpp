@@ -914,6 +914,19 @@ int main()
                 "the underline colour is remembered separately");
         rejects([&] { dr::patch_settings(defaults, {{"application", {{"underlineColor", "blue"}}}}); },
                 "underline colours must be #rrggbb");
+        {
+            auto offsets = dr::patch_settings(defaults, {{"application", {{"underlineOffset", 5.5}, {"pdfUnderlineOffset", 40}}}});
+            require(defaults["application"]["underlineOffset"] == 3 && defaults["application"]["pdfUnderlineOffset"] == 1 &&
+                        offsets["application"]["underlineOffset"] == 5.5 && offsets["application"]["pdfUnderlineOffset"] == 12 &&
+                        dr::patch_settings(defaults, {{"application", {{"pdfUnderlineOffset", -3}}}})["application"]["pdfUnderlineOffset"] == 0,
+                    "EPUB and PDF underline offsets are separate px settings, clamped to 0-12");
+            rejects([&] { dr::patch_settings(defaults, {{"application", {{"underlineOffset", "3px"}}}}); },
+                    "underline offsets must be numbers");
+            // Settings saved before the offsets existed take the defaults.
+            auto old = dr::normalize_settings({{"application", {{"theme", "dark"}}}});
+            require(old["application"]["underlineOffset"] == 3 && old["application"]["pdfUnderlineOffset"] == 1,
+                    "older settings get the default underline offsets");
+        }
         auto immersive = dr::patch_settings(defaults, {{"reading", {
             {"showToolbar", false}, {"showToc", false}, {"showChapterTitle", false},
             {"showPagination", false}, {"showProgress", false}, {"fullBackground", true}, {"fullWidth", true},

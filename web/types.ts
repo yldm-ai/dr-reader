@@ -67,6 +67,10 @@ export interface ApplicationSettings {
   dictionaries: Dictionary[];
   highlightColors?: string[];
   underlineColor?: string;
+  /** EPUB / Kindle underlines: CSS text-underline-offset in px (default 3). */
+  underlineOffset?: number;
+  /** PDF underlines: gap below the glyphs' bottom in px (default 1). */
+  pdfUnderlineOffset?: number;
   /** Which agent CLI answers reading questions; 'auto' takes the first one installed. */
   agent?: AgentChoice;
   /** Optional model per CLI; empty uses the CLI's own default. */

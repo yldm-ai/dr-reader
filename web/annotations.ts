@@ -1,7 +1,16 @@
 import { fluentGlyph } from "./icons.ts";
 import { materialPaths } from "./material-icons.ts";
 import { paint } from "./highlight-colors.ts";
-import type { Annotation } from "./types.ts";
+import type { Annotation, ApplicationSettings } from "./types.ts";
+
+/** Underline offsets in px (application settings; defaults as in engine/src/settings.cpp). */
+export const UNDERLINE_OFFSET = 3, PDF_UNDERLINE_OFFSET = 1, UNDERLINE_OFFSET_MAX = 12;
+const offset = (value: unknown, fallback: number) =>
+  typeof value === "number" && Number.isFinite(value) ? Math.min(UNDERLINE_OFFSET_MAX, Math.max(0, value)) : fallback;
+/** EPUB (and Kindle) chapters: the CSS text-underline-offset, from the font's underline position. */
+export const underlineOffset = (settings?: Partial<ApplicationSettings> | null) => offset(settings?.underlineOffset, UNDERLINE_OFFSET);
+/** PDF pages: the gap between the glyphs' bottom and the underline (pdf-marks.ts). */
+export const pdfUnderlineOffset = (settings?: Partial<ApplicationSettings> | null) => offset(settings?.pdfUnderlineOffset, PDF_UNDERLINE_OFFSET);
 
 export interface NoteMark { id: string; range: Range; note: string; ink: string }
 interface ColoredRange { range: Range; color: string }
@@ -18,6 +27,7 @@ export class AnnotationLayer {
   notes: NoteMark[] = [];
   layerNames: string[] = [];
   tipLayer: HTMLElement | null = null;
+  underlineOffset = UNDERLINE_OFFSET;
 
   constructor(doc: Document) {
     this.doc = doc;
@@ -29,8 +39,9 @@ export class AnnotationLayer {
   }
 
   /** `paper` is the reading palette: highlight fills and underline inks depend on it. */
-  set(annotations: Annotation[], locate: (annotation: Annotation) => Range | null, paper = { paper: "#ffffff", dark: false }): void {
+  set(annotations: Annotation[], locate: (annotation: Annotation) => Range | null, paper = { paper: "#ffffff", dark: false }, underlineOffset = UNDERLINE_OFFSET): void {
     this.clear();
+    this.underlineOffset = underlineOffset;
     if (!this.view.CSS?.highlights) return;
     this.highlightRanges = [];
     this.underlineRanges = [];
@@ -144,7 +155,7 @@ export class AnnotationLayer {
         style.textContent =
           kind === "highlight"
             ? `::highlight(${name}) { background-color: ${color}; }`
-            : `::highlight(${name}) { text-decoration: underline 2px ${color}; text-underline-offset: 3px; }`;
+            : `::highlight(${name}) { text-decoration: underline 2px ${color}; text-underline-offset: ${this.underlineOffset}px; }`;
         if (!style.isConnected) this.doc.head.append(style);
         this.colorStyles.set(name, style);
       }

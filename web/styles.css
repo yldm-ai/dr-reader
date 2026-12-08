@@ -3400,6 +3400,8 @@ body[data-animations="false"] .reader-footer { transition: none; }
 }
 .app-text-input:focus-visible { outline: none; border-color: var(--focus-border); box-shadow: 0 0 0 2px var(--focus-ring); }
 .app-text-input:disabled { color: var(--muted); background: var(--hover); }
+/* 标注: a px field like the reading settings' readouts, outlined since it is the row's only control. */
+.app-offset .range-number { width: 64px !important; height: 32px !important; border-color: var(--border); background: var(--surface); font-size: var(--text-body); }
 .agent-status { margin: 0; padding: 0; list-style: none; }
 .agent-status li { display: flex; align-items: baseline; gap: 10px; padding: 3px 0; font-size: var(--text-body); }
 .agent-status li span { flex: 0 0 96px; }
@@ -3431,7 +3433,9 @@ body[data-animations="false"] .reader-footer { transition: none; }
    text layer; PdfView finds marks and tips by position. */
 .pdf-container .dr-pdf-marks { position: absolute; inset: 0; z-index: 0; pointer-events: none; mix-blend-mode: multiply; }
 .pdf-container .dr-pdf-mark { position: absolute; border-radius: 1px; }
-.pdf-container .dr-pdf-underline { height: 2px; margin-top: .5px; border-radius: 0; }
+/* The block's top is the measured glyph bottom, which runs about .5px past the ink; the margin makes
+   the visible gap the 设置 → 标注 value (--pdf-underline-gap, default 1px). */
+.pdf-container .dr-pdf-underline { height: 2px; margin-top: calc(var(--pdf-underline-gap, 1px) - .5px); border-radius: 0; }
 .pdf-container .dr-pdf-note-tip { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -3px; font: normal 400 14px/14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; text-align: center; }
 .pdf-container .dr-pdf-note-tip-svg { background: currentColor; mask: var(--tip-mask) center / contain no-repeat; }
 .pdf-container[data-over-tip] .textLayer { cursor: pointer; }

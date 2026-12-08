@@ -100,6 +100,26 @@ try {
   check(underline.quote === 'morning' && underline.chapter === 0, 'underline anchored');
   await until(() => doc.querySelector(`#pdf-view .dr-pdf-underline[data-id="${underline.id}"]`), 'underline drawn');
 
+  // 设置 → 标注: EPUB and PDF underline offsets are separate rows; the PDF one moves this underline.
+  const underlineBlock = () => doc.querySelector(`#pdf-view .dr-pdf-underline[data-id="${underline.id}"]`);
+  const before = underlineBlock().getBoundingClientRect().top;
+  doc.getElementById('reader-app-settings').click();
+  doc.getElementById('app-tab-marks').click();
+  const epubField = doc.getElementById('app-underline-offset'), pdfField = doc.getElementById('app-pdf-underline-offset');
+  check(!doc.getElementById('app-section-marks').hidden && epubField.value === '3' && pdfField.value === '1', `offset defaults: ${epubField.value} / ${pdfField.value}`);
+  pdfField.value = '4';
+  pdfField.dispatchEvent(new win.Event('input', { bubbles: true }));
+  pdfField.dispatchEvent(new win.Event('change', { bubbles: true }));
+  await until(() => Math.abs(underlineBlock().getBoundingClientRect().top - before - 3) < .3, () => `the underline moves 3px down: ${underlineBlock().getBoundingClientRect().top - before}`);
+  await until(() => probe().settings.application.pdfUnderlineOffset === 4, 'the PDF offset is saved');
+  // The fixture's settings predate the offsets, so the EPUB one stays unset (its default, 3px).
+  check(probe().settings.application.underlineOffset === undefined && epubField.value === '3', 'the EPUB offset is left alone');
+  doc.getElementById('application-settings').close();
+  // The passage still answers a click just under its text, with the wider gap.
+  clickAt(layer(1), { clientX: (underlineBlock().getBoundingClientRect().left + underlineBlock().getBoundingClientRect().right) / 2, clientY: before - 2 });
+  await until(() => !menu.hidden && doc.getElementById('selection-underline').getAttribute('aria-pressed') === 'true', 'the underline\'s menu');
+  doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
   // Removing the highlight keeps the note; deleting the note then removes the passage.
   clickAt(layer(1), center(block()));
   await until(() => !menu.hidden, 'menu again');

@@ -6,7 +6,7 @@ import {
   rangeForAnchor,
   textIndex,
 } from "./anchors.ts";
-import { AnnotationLayer } from "./annotations.ts";
+import { AnnotationLayer, pdfUnderlineOffset, underlineOffset } from "./annotations.ts";
 import type { NoteMark, PointerLike } from "./annotations.ts";
 import { WheelPaging } from "./wheel-paging.ts";
 import { ReaderMotion } from "./motion.ts";
@@ -1272,6 +1272,11 @@ export class Reader {
     this.prepareMotion();
   }
 
+  /** What the chapter's painted marks depend on besides the annotations: paper and underline offset. */
+  annotationLook(): string {
+    return `${this.settings?.theme}|${underlineOffset(this.appSettings)}`;
+  }
+
   refreshAnnotations() {
     // PDF pages draw their own marks as pdf.js renders them (pdf-marks.ts).
     if (this.isPdf()) { this.pdf?.setAnnotations(this.annotations); return; }
@@ -1284,10 +1289,11 @@ export class Reader {
     );
     const doc = this.doc;
     const index = current.length ? textIndex(doc) : undefined;
-    this.annotationTheme = this.settings?.theme;
+    this.annotationTheme = this.annotationLook();
     this.annotationLayer.set(current, (annotation) =>
       rangeForAnchor(doc, annotation, index),
       readingPalette(this.settings?.theme),
+      underlineOffset(this.appSettings),
     );
     // Snapshot layers for page motion copy highlights, so they must reload after a change.
     this.annotationRevision = (this.annotationRevision ?? 0) + 1;
@@ -1322,8 +1328,10 @@ export class Reader {
     this.motion.setAllowed(this.appSettings.animations);
     this.syncChrome();
     this.renderHighlightPalette();
-    // Fills and underline inks follow the paper, so a theme change repaints highlights.
-    if (this.annotationLayer && this.annotationTheme !== this.settings.theme) this.refreshAnnotations();
+    // PDF underlines are blocks in the page's marks layer; their distance below the glyphs is CSS.
+    document.documentElement.style.setProperty("--pdf-underline-gap", `${pdfUnderlineOffset(this.appSettings)}px`);
+    // Fills and underline inks follow the paper, and underlines their offset setting: repaint on a change.
+    if (this.annotationLayer && this.annotationTheme !== this.annotationLook()) this.refreshAnnotations();
     if (this.appliedDocument === this.doc && sameReading(this.appliedReading ?? undefined, this.settings)) return;
     this.appliedDocument = this.doc;
     this.appliedReading = { ...this.settings };

@@ -76,6 +76,13 @@ try {
     const existingRange = reader.annotationLayer.ranges.get('0');
     reader.apply({ ...settings, application: { animations: true } });
     check(reader.annotationLayer.ranges.get('0') === existingRange, 'application settings must preserve annotation ranges');
+    // Underlines keep the original 3px offset by default; the 标注 setting moves them.
+    const underlineCss = () => [...reader.annotationLayer.colorStyles.values()].map(style => style.textContent).join('');
+    check(underlineCss().includes('text-underline-offset: 3px'), `default EPUB underline offset: ${underlineCss()}`);
+    reader.apply({ ...settings, application: { animations: true, underlineOffset: 6.5, pdfUnderlineOffset: 9 } });
+    check(underlineCss().includes('text-underline-offset: 6.5px') && reader.annotationLayer.ranges.size === 12, `EPUB underline offset setting: ${underlineCss()}`);
+    reader.apply({ ...settings, application: { animations: true } });
+    check(underlineCss().includes('text-underline-offset: 3px'), 'back to the default offset');
     check(getComputedStyle(doc.body.firstElementChild).fontFamily.includes('Microsoft YaHei'),
       'publisher wrapper must inherit the selected reading font');
     reader.apply({ ...settings, reading: { ...settings.reading, mode: 'scroll' } });

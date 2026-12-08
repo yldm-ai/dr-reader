@@ -20,7 +20,7 @@ export interface Book {
   lastRead?: number;
   addedAt?: number;
   progress: number;
-  /** "EPUB" (also when absent, for older imports) or "PDF". */
+  /** Source format: "EPUB", "PDF", "MOBI" or "AZW3"; books imported before formats were recorded omit it (EPUB). */
   format?: string;
   /** PDF: the private copy in the book directory, and whether pdf.js has read its pages yet. */
   file?: string;

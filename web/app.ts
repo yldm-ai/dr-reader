@@ -256,7 +256,7 @@ function render() {
     const add = document.createElement("button");
     add.id = "book-add";
     add.className = "shelf-card shelf-add book-add";
-    add.innerHTML = '<div class="cover-wrap"><span data-icon="plus"></span></div><strong>添加新书</strong><small>选择 EPUB 或 PDF 文件</small>';
+    add.innerHTML = '<div class="cover-wrap"><span data-icon="plus"></span></div><strong>添加新书</strong><small>选择电子书文件</small>';
     add.onclick = () => importBooks();
     item.append(add);
     cards.append(item);
@@ -272,7 +272,7 @@ function render() {
         : "下一段故事，从这里开始";
     $("empty-state").querySelector("p")!.textContent = query
       ? "试试其他书名或作者。"
-      : "添加一本 EPUB 或 PDF，建立属于自己的书架。";
+      : "添加一本 EPUB、PDF、MOBI 或 AZW3 电子书，建立属于自己的书架。";
   }
 
   const authors = $("authors");
@@ -505,7 +505,7 @@ async function returnLibrary() {
 
 for (const id of ["import-side", "import-empty"])
   $(id).onclick = () => importBooks();
-// EPUB files or folders dragged from Explorer onto the library import like the picker.
+// Book files (EPUB / MOBI / AZW3) or folders dragged from Explorer onto the library import like the picker.
 installFileDrop({
   overlay: $("file-drop"),
   accepts: () => !document.body.classList.contains("booting") && $("reader-view").hidden && $("busy").hidden &&

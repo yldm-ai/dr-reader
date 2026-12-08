@@ -62,7 +62,7 @@ export function installNativeMock(data: Fixture = bootstrapFixture()) {
     if (method === 'import.dropped') {
       const books = (files || []).filter(name => /\.epub$/i.test(name));
       result = { books: structuredClone(data.books), imported: books.length,
-        errors: (files || []).filter(name => !books.includes(name)).map(name => `${name}: 不是 EPUB 文件`) };
+        errors: (files || []).filter(name => !books.includes(name)).map(name => `${name}: 不是 EPUB / PDF / MOBI / AZW3 电子书`) };
     }
     if (method === 'notes.export') {
       if (data.exportError) {

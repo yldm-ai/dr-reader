@@ -323,6 +323,36 @@ try {
     delete document.body.dataset.titlebar;
   }
 
+  // Motion that is still busy although its completion already resolved (a turn picking up a
+  // settling slide page): scrolling and saving must wait without starving the event loop. Both
+  // used to re-check in a microtask chain that never let the turn's own load run (app froze).
+  {
+    const motionProbe = Object.create(Reader.prototype);
+    let busyUntil = performance.now() + 200, reports = 0, positions = 0;
+    Object.assign(motionProbe, {
+      doc: document, generation: 1, loading: false, reflowing: false, book: { id: 'motion-book', chapters: [] },
+      chapter: 0, ratio: 0, reportAfterMotion: false,
+      motion: { get busy() { return performance.now() < busyUntil; }, finished: () => Promise.resolve() },
+      hideSelection() {}, report() { reports++; }, isPdf: () => false, onUpdate() {},
+    });
+    motionProbe.scrolled();
+    const ticked = await Promise.race([new Promise(resolve => setTimeout(() => resolve(true), 50)), new Promise(resolve => setTimeout(() => resolve(false), 5000))]);
+    check(ticked, 'timers must keep running while motion settles');
+    check(reports === 0, 'no report while the motion is still busy');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    check(reports === 1, `one report once the motion settled (${reports})`);
+    busyUntil = performance.now() + 200;
+    const waiting = motionProbe.flush.call(Object.assign(motionProbe, { saveTimer: 0 }));
+    let timerRan = false;
+    setTimeout(() => { timerRan = true; }, 30);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    check(timerRan, 'flush must not starve timers while motion is busy');
+    requests.length = 0;
+    await waiting;
+    positions = requests.filter(request => request.method === 'position').length;
+    check(positions === 1, `flush saves the position once motion settles (${positions})`);
+  }
+
   output.textContent = 'PASS: pressed marks toggle off, notes survive unmarking, silent save, compact chooser close/backdrop/Escape/selection, scroll hover';
   document.documentElement.dataset.result = 'pass';
 } catch (error) {

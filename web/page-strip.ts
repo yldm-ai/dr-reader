@@ -74,7 +74,13 @@ export class PageStrip {
   private speed = 1;
   private fade?: Animation;
 
-  finished(): Promise<void> { return this.completion; }
+  /** Resolves once the strip comes to rest, following turns that start while it waits. */
+  async finished(): Promise<void> {
+    for (let completion = this.completion; ; completion = this.completion) {
+      await completion;
+      if (completion === this.completion) return;
+    }
+  }
 
   setSpeed(speed: number): void {
     this.speed = speed;
@@ -185,7 +191,18 @@ export class PageStrip {
       this.layer!.classList.add('active');
       live.style.visibility = 'hidden';
     }
-    await update();
+    // Until retarget gives this turn its own completion, finished() must not report the cancelled
+    // fade (or the last turn) as done while the strip is still active.
+    let begun!: (value: Promise<void>) => void;
+    this.completion = new Promise<void>(resolve => { begun = resolve as (value: Promise<void>) => void; });
+    try {
+      await update();
+    } catch (error) {
+      // Nothing to turn to: show the live page instead of leaving the strip up for good.
+      this.reset();
+      begun(Promise.resolve());
+      throw error;
+    }
     const width = this.layer!.clientWidth;
     const previous = this.panes.find(pane => pane.order === this.current)!;
     const order = this.current + (direction < 0 ? -1 : 1);
@@ -203,6 +220,7 @@ export class PageStrip {
     }
     this.current = order;
     this.retarget(width, duration, joined);
+    begun(this.completion);
   }
 
   /**

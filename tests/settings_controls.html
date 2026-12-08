@@ -53,10 +53,16 @@ try {
   check(panel.value.reading.mode === 'scroll' && document.getElementById('setting-mode-scroll').checked,
     'segmented control must change reading mode');
   const dictionaryRow = document.querySelector('.dictionary-row');
+  // Save the mode change first: its debounced save would otherwise land in the counted frame
+  // whenever frames run slower than the 250 ms debounce.
+  await panel.flush();
   const before = changes;
   for (let i = 21; i <= 30; i++) panel.update('reading', { fontSize: i });
+  // Only the frame's coalescing is measured here; the 250 ms save (flush) is checked separately
+  // and would otherwise count too when a headless frame takes longer than that.
+  clearTimeout(panel.timer);
   await frame();
-  check(changes === before + 1, 'slider updates must coalesce within a frame');
+  check(changes === before + 1, `slider updates must coalesce within a frame (${changes - before} changes)`);
   check(document.querySelector('.dictionary-row') === dictionaryRow, 'reading changes must not recreate dictionary rows');
   document.getElementById('reset-reading').click();
   await panel.flush();

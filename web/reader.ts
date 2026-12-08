@@ -1799,7 +1799,10 @@ export class Reader {
         void this.motion.finished().then(() => {
           this.reportAfterMotion = false;
           if (doc === this.doc && generation === this.generation && !this.loading) {
-            if (this.motion.busy) this.scrolled(); else this.report();
+            // Still moving although its completion has resolved (e.g. a turn picked up a settling
+            // page and is loading the next one): check again after a frame. Re-entering at once
+            // chained microtasks forever, so the turn's own load never ran and the window froze.
+            if (this.motion.busy) setTimeout(() => this.scrolled(), 16); else this.report();
           }
         });
       }
@@ -1846,7 +1849,13 @@ export class Reader {
   async flush() {
     clearTimeout(this.saveTimer);
     let waited = false;
-    while (this.motion.busy) { waited = true; await this.motion.finished(); }
+    // Each pass yields a task as well: if motion ever reports busy with its completion already
+    // resolved, awaiting finished() alone would loop on microtasks and freeze the page (see scrolled).
+    while (this.motion.busy) {
+      waited = true;
+      await this.motion.finished();
+      if (this.motion.busy) await new Promise(resolve => setTimeout(resolve, 16));
+    }
     const pdf = this.isPdf();
     if (!this.book || (!this.doc && !(pdf && this.pdf?.open)) || this.loading) return;
     if (waited) { this.report(); clearTimeout(this.saveTimer); }

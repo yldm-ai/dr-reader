@@ -207,6 +207,31 @@ void Application::worker(std::stop_token stop)
         work();
     }
 }
+void Application::lookup_worker(std::stop_token stop)
+{
+    while (true)
+    {
+        std::function<void()> work;
+        {
+            std::unique_lock lock(lookup_mutex_);
+            lookup_wake_.wait(lock, stop, [this] { return !lookups_.empty(); });
+            // Pending lookups only answer the page; once the app is closing they are dropped.
+            if (stop.stop_requested() || lookups_.empty())
+                return;
+            work = std::move(lookups_.front());
+            lookups_.pop();
+        }
+        work();
+    }
+}
+void Application::lookup(std::function<void()> work)
+{
+    {
+        std::lock_guard lock(lookup_mutex_);
+        lookups_.push(std::move(work));
+    }
+    lookup_wake_.notify_one();
+}
 void Application::enqueue(std::function<void()> work)
 {
     {
@@ -688,9 +713,64 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
             // Runs the CLI for a few seconds: off the UI thread and outside the serial worker queue.
             auto kind = agent_kind(params.value("agent", std::string()));
             if (!kind) throw std::runtime_error("请先选择具体的工具");
-            auto agent = find(*kind);
-            if (!agent) throw std::runtime_error(missing(*kind));
-            runner().list_models(*agent, [this, id](std::vector<AgentModel> models, std::string error) {
+            // Finding the CLI walks PATH, which may name a slow or offline drive: on the lookup thread.
+            lookup([this, id, kind = *kind, find, missing, runner] {
+                std::optional<AgentExecutable> agent;
+                std::string error;
+                try { agent = find(kind); if (!agent) error = missing(kind); }
+                catch (const std::exception &failure) { error = failure.what(); }
+                window_.post([this, id, agent, error, runner] {
+                    if (!agent) { webview_.send({{"id", id}, {"error", error}}); return; }
+                    try { list_agent_models(runner(), *agent, id); }
+                    catch (const std::exception &failure) { webview_.send({{"id", id}, {"error", failure.what()}}); }
+                });
+            });
+            return true;
+        }
+        if (method != "agent.ask") return false;
+        const auto request = params.at("request").get<std::string>();
+        const auto prompt = params.at("prompt").get<std::string>();
+        const auto choice = params.value("agent", std::string("auto"));
+        const auto model = params.value("model", std::string());
+        const auto effort = params.value("effort", std::string());
+        if (request.empty() || request.size() > 64) throw std::runtime_error("提问标识无效");
+        if (prompt.empty() || prompt.size() > (1u << 20)) throw std::runtime_error("问题为空或附带的正文过长");
+        std::optional<AgentKind> chosen;
+        if (choice != "auto" && !(chosen = agent_kind(choice))) throw std::runtime_error("不支持的 Agent");
+        // Book search and web access are off unless the page asks for them (a setting, or a
+        // phrase in the question; see web/agent-prompt.ts questionAccess).
+        AgentTools tools{params.value("bookSearch", false), params.value("webSearch", false)};
+        const auto book = tools.book ? params.at("book").get<std::string>() : std::string();
+        // The CLI is found on the lookup thread (PATH may be slow); the run starts back on this thread.
+        lookup([=, this] {
+            std::optional<AgentExecutable> agent;
+            std::string error;
+            try
+            {
+                if (!chosen)
+                {
+                    for (auto kind : kinds)
+                        if (kind != AgentKind::Custom && (agent = find(kind))) break;
+                    if (!agent) error = "没有找到 Codex、Claude Code、opencode、豆包或 WorkBuddy，请先安装其中一个并登录";
+                }
+                else if (!(agent = find(*chosen))) error = missing(*chosen);
+            }
+            catch (const std::exception &failure) { error = failure.what(); }
+            window_.post([=, this] {
+                if (!agent) { webview_.send({{"id", id}, {"error", error}}); return; }
+                start_agent(runner, id, request, *agent, model, effort, prompt, tools, book);
+            });
+        });
+    }
+    catch (const std::exception &error)
+    {
+        webview_.send({{"id", id}, {"error", error.what()}});
+    }
+    return true;
+}
+void Application::list_agent_models(AgentRunner &runner, const AgentExecutable &agent, const Json &id)
+{
+            runner.list_models(agent, [this, id](std::vector<AgentModel> models, std::string error) {
                 Json reply{{"id", id}};
                 if (!error.empty()) reply["error"] = error;
                 else
@@ -704,67 +784,46 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
                 }
                 window_.post([this, reply = std::move(reply)] { webview_.send(reply); });
             });
-            return true;
-        }
-        if (method != "agent.ask") return false;
-        const auto request = params.at("request").get<std::string>();
-        const auto prompt = params.at("prompt").get<std::string>();
-        const auto choice = params.value("agent", std::string("auto"));
-        const auto model = params.value("model", std::string());
-        const auto effort = params.value("effort", std::string());
-        if (request.empty() || request.size() > 64) throw std::runtime_error("提问标识无效");
-        if (prompt.empty() || prompt.size() > (1u << 20)) throw std::runtime_error("问题为空或附带的正文过长");
-        std::optional<AgentExecutable> agent;
-        if (choice == "auto")
-        {
-            for (auto kind : kinds)
-                if (kind != AgentKind::Custom && (agent = find(kind))) break;
-            if (!agent) throw std::runtime_error("没有找到 Codex、Claude Code、opencode、豆包或 WorkBuddy，请先安装其中一个并登录");
-        }
-        else
-        {
-            auto kind = agent_kind(choice);
-            if (!kind) throw std::runtime_error("不支持的 Agent");
-            agent = find(*kind);
-            if (!agent) throw std::runtime_error(missing(*kind));
-        }
-        // Book search and web access are off unless the page asks for them (a setting, or a
-        // phrase in the question; see web/agent-prompt.ts questionAccess).
-        AgentTools tools{params.value("bookSearch", false), params.value("webSearch", false)};
-        const Json started{{"agent", agent_id(agent->kind)}, {"label", agent_label(agent->kind)}};
+}
+void Application::start_agent(const std::function<AgentRunner &()> &runner, const Json &id, const std::string &request,
+                              const AgentExecutable &agent, const std::string &model, const std::string &effort,
+                              const std::string &prompt, const AgentTools &tools, const std::string &book)
+{
+    const Json started{{"agent", agent_id(agent.kind)}, {"label", agent_label(agent.kind)}};
+    try
+    {
         if (!tools.book)
         {
-            runner().start(request, *agent, model, effort, prompt, tools);
+            runner().start(request, agent, model, effort, prompt, tools);
             webview_.send({{"id", id}, {"result", started}});
-            return true;
+            return;
         }
-        // The book's text is read on the worker queue, with the library's other reads, and the
-        // run starts back on this thread.
-        const auto book = params.at("book").get<std::string>();
-        enqueue([this, runner, id, request, agent = *agent, model, effort, prompt, tools, book, started] {
-            std::vector<AgentFile> files;
-            std::string error;
+    }
+    catch (const std::exception &failure)
+    {
+        webview_.send({{"id", id}, {"error", failure.what()}});
+        return;
+    }
+    // The book's text is read on the worker queue, with the library's other reads, and the
+    // run starts back on this thread.
+    enqueue([this, runner, id, request, agent, model, effort, prompt, tools, book, started] {
+        std::vector<AgentFile> files;
+        std::string error;
+        try
+        {
+            for (auto &[path, content] : library_.agent_book_files(book)) files.push_back({path, std::move(content)});
+        }
+        catch (const std::exception &failure) { error = std::string("无法准备全书内容：") + failure.what(); }
+        window_.post([=, this, files = std::move(files)]() mutable {
             try
             {
-                for (auto &[path, content] : library_.agent_book_files(book)) files.push_back({path, std::move(content)});
+                if (!error.empty()) throw std::runtime_error(error);
+                runner().start(request, agent, model, effort, prompt, tools, std::move(files));
+                webview_.send({{"id", id}, {"result", started}});
             }
-            catch (const std::exception &failure) { error = std::string("无法准备全书内容：") + failure.what(); }
-            window_.post([=, this, files = std::move(files)]() mutable {
-                try
-                {
-                    if (!error.empty()) throw std::runtime_error(error);
-                    runner().start(request, agent, model, effort, prompt, tools, std::move(files));
-                    webview_.send({{"id", id}, {"result", started}});
-                }
-                catch (const std::exception &failure) { webview_.send({{"id", id}, {"error", failure.what()}}); }
-            });
+            catch (const std::exception &failure) { webview_.send({{"id", id}, {"error", failure.what()}}); }
         });
-    }
-    catch (const std::exception &error)
-    {
-        webview_.send({{"id", id}, {"error", error.what()}});
-    }
-    return true;
+    });
 }
 int Application::run(HINSTANCE instance)
 {

@@ -3420,6 +3420,9 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .pdf-view { position: relative; flex: 1; min-height: 0; width: 100%; }
 .pdf-view[hidden] { display: none; }
 .pdf-container { position: absolute; inset: 0; overflow: auto; outline: none; background: var(--reading-paper, var(--paper)); background-image: var(--reading-texture, none); }
+/* The scrollbar's room is kept even when nothing overflows: pages fit to the width, so a bar that
+   came and went would rescale them, which could bring the bar back and loop on every frame. */
+.pdf-container:not([data-mode="paged"]) { scrollbar-gutter: stable; }
 .pdf-container[data-mode="paged"] { overflow: hidden; }
 .pdf-container .pdfViewer { padding: 16px 0; }
 .pdf-container[data-mode="paged"] .pdfViewer { display: flex; justify-content: center; align-items: center; min-height: 100%; padding: 12px 0; box-sizing: border-box; }

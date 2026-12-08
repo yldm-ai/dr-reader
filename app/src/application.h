@@ -26,6 +26,14 @@ class Application
     void send_caption();
     void release_cursor();
     bool receive_agent(const Json &id, const std::string &method, const Json &params);
+    void list_agent_models(AgentRunner &runner, const AgentExecutable &agent, const Json &id);
+    void start_agent(const std::function<AgentRunner &()> &runner, const Json &id, const std::string &request,
+                     const AgentExecutable &agent, const std::string &model, const std::string &effort,
+                     const std::string &prompt, const AgentTools &tools, const std::string &book);
+    // Finding agent CLIs walks PATH, which can name a slow or offline drive. It runs on its own
+    // thread so it neither blocks the window nor waits behind imports on the worker queue.
+    void lookup(std::function<void()> work);
+    void lookup_worker(std::stop_token stop);
     Window window_;
     WebView webview_;
     Library library_;
@@ -50,6 +58,10 @@ class Application
     std::condition_variable_any wake_;
     std::queue<std::function<void()>> queue_;
     std::jthread thread_;
+    std::mutex lookup_mutex_;
+    std::condition_variable_any lookup_wake_;
+    std::queue<std::function<void()>> lookups_;
+    std::jthread lookup_thread_{[this](std::stop_token stop) { lookup_worker(stop); }};
     // Declared last, so it is destroyed first: its runs still post to the window while stopping.
     std::unique_ptr<AgentRunner> agents_;
 };

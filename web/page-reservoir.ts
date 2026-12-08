@@ -78,7 +78,10 @@ export class PageReservoir {
         for (;;) {
           let added = false;
           for (const phase of phases) for (const offset of phase.offsets) {
-            while (count(offset) < phase.copies && count(offset) < quota) {
+            // A copy whose scroll clamps elsewhere than the live page never counts for its offset;
+            // without a cap the loop kept loading whole-chapter copies, growing memory without end.
+            for (let attempts = 0; count(offset) < phase.copies && count(offset) < quota; attempts++) {
+              if (attempts >= quota + 2) break;
               if (signal.aborted || busy() || live.contentDocument !== doc) return;
               await new Promise<void>(resolve => 'requestIdleCallback' in window
                 ? requestIdleCallback(() => resolve()) : setTimeout(resolve, 20));
@@ -91,6 +94,9 @@ export class PageReservoir {
               target.document.documentElement.getBoundingClientRect();
               await nextPaint();
               if (signal.aborted || busy()) { pane.remove(); return; }
+              // Offsets are already clamped to the chapter; a copy that lands elsewhere cannot serve
+              // a turn, so it is dropped, and only a copy on its offset counts as progress.
+              if (Math.abs(target.scrollX - offset) >= .5 || Math.abs(target.scrollY - y) >= .5) { pane.remove(); continue; }
               this.entries.push({ pane, x: target.scrollX, y: target.scrollY });
               added = true;
             }

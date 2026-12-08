@@ -6,7 +6,7 @@ int run(int argc, const dr::fs::path &root, const dr::fs::path &file, bool info)
     {
         if (argc < 3)
         {
-            std::cerr << "Usage: dr-epub <data-directory> <book.epub> [--info]\n";
+            std::cerr << "Usage: dr-epub <data-directory> <book.epub|.mobi|.prc|.azw|.azw3> [--info]\n";
             return 2;
         }
         dr::Library library(root);

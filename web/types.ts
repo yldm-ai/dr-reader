@@ -21,6 +21,8 @@ export interface Book {
   addedAt?: number;
   progress: number;
   warnings?: string[];
+  /** Source format: "EPUB", "MOBI" or "AZW3"; books imported before formats were recorded omit it. */
+  format?: string;
 }
 
 export type AnnotationStyle = 'highlight' | 'underline' | 'note';

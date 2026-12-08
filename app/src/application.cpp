@@ -135,11 +135,15 @@ void lookup_in_dr_dict(HWND owner, const std::string &word, const std::optional<
 }
 // Matches the toolbar: titles past 20 characters (code points, not UTF-16 units) end in an ellipsis.
 std::wstring short_title(const std::wstring& title,size_t max=20){size_t count=0;for(size_t i=0;i<title.size();++i){if(IS_LOW_SURROGATE(title[i]))continue;if(count++==max)return title.substr(0,i)+L"…";}return title;}
-bool is_epub(const fs::path &path)
+// The extensions the library imports: EPUB, and Kindle books (converted by dr::import_kindle).
+constexpr const wchar_t *book_extensions[] = {L".epub", L".mobi", L".prc", L".azw", L".azw3"};
+bool is_book(const fs::path &path)
 {
-    return _wcsicmp(path.extension().c_str(), L".epub") == 0;
+    const auto ext = path.extension();
+    return std::any_of(std::begin(book_extensions), std::end(book_extensions),
+                       [&](const wchar_t *accepted) { return _wcsicmp(ext.c_str(), accepted) == 0; });
 }
-// The books among files dropped from Explorer: EPUB files as given, and the EPUB files inside
+// The books among files dropped from Explorer: book files as given, and the book files inside
 // dropped folders (recursively, in path order), as calibre's "add books from directories"
 // collects them (gui2/add.py, ebooks/metadata/meta.py find_books_in_directory). Other files
 // are reported rather than silently ignored.
@@ -156,14 +160,14 @@ std::vector<fs::path> dropped_books(const std::vector<fs::path> &dropped, Json &
             std::vector<fs::path> found;
             for (fs::recursive_directory_iterator it(path, fs::directory_options::skip_permission_denied, error), end;
                  !error && it != end; it.increment(error))
-                if (is_epub(it->path()) && it->is_regular_file(error)) found.push_back(it->path());
+                if (is_book(it->path()) && it->is_regular_file(error)) found.push_back(it->path());
             if (error) errors.push_back(utf8(path.filename()) + ": 无法读取文件夹");
-            else if (found.empty()) errors.push_back(utf8(path.filename()) + ": 文件夹中没有 EPUB 文件");
+            else if (found.empty()) errors.push_back(utf8(path.filename()) + ": 文件夹中没有 EPUB / MOBI / AZW3 电子书");
             std::sort(found.begin(), found.end());
             for (auto &book : found) add(book);
         }
-        else if (!is_epub(path))
-            errors.push_back(utf8(path.filename()) + ": 不是 EPUB 文件");
+        else if (!is_book(path))
+            errors.push_back(utf8(path.filename()) + ": 不是 EPUB / MOBI / AZW3 电子书");
         else
             add(path);
     }
@@ -244,9 +248,9 @@ std::vector<fs::path> Application::pick_books()
     Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
         throw std::runtime_error("无法打开文件选择器");
-    COMDLG_FILTERSPEC filters[] = {{L"EPUB 电子书", L"*.epub"}};
+    COMDLG_FILTERSPEC filters[] = {{L"电子书（EPUB / MOBI / AZW3）", L"*.epub;*.mobi;*.prc;*.azw;*.azw3"}};
     dialog->SetFileTypes(1, filters);
-    dialog->SetTitle(L"添加 EPUB 到书库");
+    dialog->SetTitle(L"添加电子书到书库");
     DWORD options = 0;
     if (FAILED(dialog->GetOptions(&options)) ||
         FAILED(dialog->SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)))

@@ -236,7 +236,7 @@ function render() {
     const card = document.createElement("button");
     card.className = "book-card";
     card.setAttribute("aria-label", `阅读 ${book.title}`);
-    card.innerHTML = `<div class="cover-wrap">${cover(book)}</div><h3>${escape(book.title)}</h3><div class="book-author">${escape(book.author)}</div><div class="book-status">${book.lastRead ? `<span class="progress-track"><i style="width:${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%"></i></span><span>已读 ${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%</span>` : '<span class="new-label">未读</span><span>EPUB</span>'}</div>`;
+    card.innerHTML = `<div class="cover-wrap">${cover(book)}</div><h3>${escape(book.title)}</h3><div class="book-author">${escape(book.author)}</div><div class="book-status">${book.lastRead ? `<span class="progress-track"><i style="width:${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%"></i></span><span>已读 ${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%</span>` : `<span class="new-label">未读</span><span>${escape(book.format || 'EPUB')}</span>`}</div>`;
     card.dataset.bookId = book.id;
     if (selecting) {
       card.setAttribute("aria-label", `选择 ${book.title}`);
@@ -256,7 +256,7 @@ function render() {
     const add = document.createElement("button");
     add.id = "book-add";
     add.className = "shelf-card shelf-add book-add";
-    add.innerHTML = '<div class="cover-wrap"><span data-icon="plus"></span></div><strong>添加新书</strong><small>选择 EPUB 文件</small>';
+    add.innerHTML = '<div class="cover-wrap"><span data-icon="plus"></span></div><strong>添加新书</strong><small>选择 EPUB / MOBI / AZW3 文件</small>';
     add.onclick = () => importBooks();
     item.append(add);
     cards.append(item);
@@ -272,7 +272,7 @@ function render() {
         : "下一段故事，从这里开始";
     $("empty-state").querySelector("p")!.textContent = query
       ? "试试其他书名或作者。"
-      : "添加一本 EPUB，建立属于自己的书架。";
+      : "添加一本 EPUB、MOBI 或 AZW3 电子书，建立属于自己的书架。";
   }
 
   const authors = $("authors");
@@ -438,7 +438,7 @@ $("delete-book-confirm").onclick = async () => {
 
 /** Imports the books chosen in the file picker, or the files dropped on the library. */
 async function importBooks(dropped?: File[]) {
-  busy(true, "正在导入 EPUB，C++ 正在解析与拆分章节…");
+  busy(true, "正在导入电子书，C++ 正在解析与拆分章节…");
   try {
     const result = await call<{ books: Book[]; errors: string[]; imported: number }>(
       dropped ? "import.dropped" : "import", {}, dropped);
@@ -464,7 +464,7 @@ async function returnLibrary() {
 
 for (const id of ["import-side", "import-empty"])
   $(id).onclick = () => importBooks();
-// EPUB files or folders dragged from Explorer onto the library import like the picker.
+// Book files (EPUB / MOBI / AZW3) or folders dragged from Explorer onto the library import like the picker.
 installFileDrop({
   overlay: $("file-drop"),
   accepts: () => !document.body.classList.contains("booting") && $("reader-view").hidden && $("busy").hidden &&

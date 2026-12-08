@@ -1,4 +1,5 @@
 #include "dr/library.h"
+#include "dr/mobi.h"
 #include "dr/sections.h"
 #include "dr/settings.h"
 #include "dr/splitter.h"
@@ -19,7 +20,7 @@ std::string content_id(const fs::path &file)
 {
     std::ifstream f(file, std::ios::binary);
     if (!f)
-        throw std::runtime_error("无法打开 EPUB 文件");
+        throw std::runtime_error("无法打开电子书文件");
     uint64_t hash = 14695981039346656037ull;
     char buffer[65536];
     while (f)
@@ -213,7 +214,8 @@ Json Library::import_book(const fs::path &file)
         fs::remove_all(stage);
     try
     {
-        auto book = import_epub(file, stage);
+        // Kindle books (MOBI / PRC / AZW / AZW3) are converted to an EPUB package first.
+        auto book = is_kindle_file(file) ? import_kindle(file, stage) : import_epub(file, stage);
         book["id"] = id;
         book["addedAt"] = now();
         book["lastRead"] = 0;

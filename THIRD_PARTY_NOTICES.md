@@ -16,6 +16,7 @@ Dependencies are downloaded at configure time and are not copied from the local 
 | StPageFlip (vendored in `web/vendor/page-flip`, modified) | 2.0.7 | MIT — https://github.com/Nodlik/StPageFlip; changes listed in `web/vendor/page-flip/README.md` |
 | grabfold fold geometry (vendored in `web/vendor/grabfold`, unchanged) | 0.1.0 (8035f0d) | MIT — https://github.com/javocsoft/grabfold; use described in `web/vendor/grabfold/README.md` |
 | Material Symbols Rounded (`@material-symbols/svg-400`) | 0.48.0 | Apache-2.0 — https://github.com/google/material-design-icons |
+| PDF.js (`pdfjs-dist`: library, worker, viewer components, CMaps, standard fonts, WebAssembly decoders, ICC profiles) | 6.5.438 | Apache-2.0 — https://github.com/mozilla/pdf.js; bundled fonts and CMaps keep the licenses listed in the package |
 
 Preserve their license texts when distributing compiled artifacts. The `scripts/package.ps1` script collects those texts into the portable output.
 

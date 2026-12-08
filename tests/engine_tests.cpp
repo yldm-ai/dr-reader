@@ -1,6 +1,7 @@
 #include "dr/library.h"
 #include "dr/agent.h"
 #include "dr/annotations.h"
+#include "dr/pdf.h"
 #include "dr/sections.h"
 #include "dr/settings.h"
 #include "dr/splitter.h"
@@ -1224,6 +1225,60 @@ int main()
                     "old automatic bookmark titles become their story; custom titles and positions stay");
             require(dr::Json::parse(dr::read_file(file))["bookmarkSectionVersion"] == dr::bookmark_section_version,
                     "the bookmark migration runs once");
+        }
+        // PDF: the engine keeps a private copy; pdf.js in the page supplies pages, outline and cover.
+        {
+            const auto original = root / "Lantern Notes.pdf";
+            const std::string pdf = "%PDF-1.4\n% original three-page fixture body\n%%EOF\n";
+            dr::write_file(original, pdf);
+            dr::write_file(root / "fake.pdf", "PK not a pdf");
+            dr::Library library(root / "pdf");
+            rejects([&] { library.import_book(root / "fake.pdf"); }, "a file without the PDF header is rejected");
+            auto book = library.import_book(original);
+            const auto id = book["id"].get<std::string>();
+            const auto dir = root / "pdf" / "books" / id;
+            require(book["format"] == "PDF" && book["title"] == "Lantern Notes" && book["pdfIndexed"] == false &&
+                        dr::read_file(dir / "book.pdf") == pdf && dr::read_file(original) == pdf,
+                    "PDF import copies the file, titles it by its name and leaves the original untouched");
+            require(library.import_book(original)["id"] == id, "the same PDF imports once");
+            rejects([&] { library.save_pdf_text(id, 0, dr::Json::array({std::string("\xff\xfe")})); }, "page text must be UTF-8");
+            rejects([&] { library.save_pdf_text(id, dr::pdf_max_pages, dr::Json::array({"x"})); }, "page numbers are bounded");
+            library.save_pdf_text(id, 0, dr::Json::array({"清晨的第一页 alpha", "灯笼出现在第二页"}));
+            // Page 3's batch was lost: it reads as an empty page instead of failing the book.
+            const std::string jpeg = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==";
+            book = library.save_pdf_index(id, {{"pages", 3}, {"author", " Fixture\nWriter "}, {"embeddedTitle", "灯下札记"},
+                                               {"toc", dr::Json::array({{{"title", "开篇"}, {"page", 0}, {"depth", 0}},
+                                                                         {{"title", "灯笼"}, {"page", 1}, {"depth", 1}},
+                                                                         {{"title", "越界"}, {"page", 7}, {"depth", 0}}})},
+                                               {"cover", jpeg}, {"scanned", false}});
+            require(book["pdfIndexed"] == true && book["chapters"].size() == 3 && book["chapters"][2]["href"] == "page-3" &&
+                        book["chapters"][1]["title"] == "第 2 页" && book["title"] == "灯下札记" &&
+                        book["author"] == "Fixture Writer" && book["warnings"].empty(),
+                    "pages become chapters; the PDF's Info title and author replace the file name's, as in calibre");
+            require(dr::pdf_name_metadata("灯下札记 - 林某") == std::pair<std::string, std::string>{"灯下札记", "林某"} &&
+                        dr::pdf_name_metadata("A - B - C_D") == std::pair<std::string, std::string>{"A - B", "C D"} &&
+                        dr::pdf_name_metadata("世事无常 (斯蒂芬·金)").second.empty() &&
+                        dr::pdf_name_metadata(" - 只有作者").first == "- 只有作者",
+                    "file names read with calibre's default title - author pattern");
+            require(book["toc"].size() == 2 && book["toc"][1]["href"] == "page-2" && book["toc"][1]["depth"] == 1,
+                    "the outline keeps entries that point at a page");
+            require(book["cover"] == "cover.jpg" && dr::read_file(dir / "content" / "cover.jpg").starts_with("\xff\xd8\xff\xe0"),
+                    "the first-page cover is stored as an image file");
+            const auto found = library.search(id, "灯笼");
+            require(found.size() == 1 && found[0]["chapter"] == 1, "native search reads the page text");
+            require(library.chapter_lengths(id).size() == 3, "every page has a length");
+            const auto files = library.agent_book_files(id);
+            require(files.size() == 4 && files[2].second.find("灯笼") != std::string::npos, "AI book search gets the page text");
+            library.save_position(id, {{"chapter", 1}, {"ratio", 0.5}});
+            book = library.save_pdf_index(id, {{"pages", 3}, {"scanned", true}});
+            require(book["position"]["chapter"] == 1 && book["toc"].size() == 3 && book["warnings"].size() == 1,
+                    "indexing again keeps the reading position; without an outline every page is listed");
+            std::string extension;
+            rejects([&] { dr::decode_image_data_url("data:image/gif;base64,AAAA", extension, 1024); }, "only JPEG, PNG and WebP covers");
+            rejects([&] { dr::decode_image_data_url("data:image/png;base64,A=AA", extension, 1024); }, "padding only at the end");
+            require(dr::decode_image_data_url("data:image/png;base64,aGk=", extension, 1024) == "hi" && extension == ".png",
+                    "base64 cover data decodes");
+            rejects([&] { library.save_pdf_text("../escape", 0, dr::Json::array()); }, "book ids are validated");
         }
         auto bad = root / "bad.epub";
         zip(bad, {{"../outside.txt", "escape"}});

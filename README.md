@@ -1,6 +1,6 @@
 # DR Reader
 
-Windows 本地 EPUB 阅读器。C++20 + Win32 / Direct2D / DirectWrite + WebView2，不使用 Electron、Node.js 运行时或 Python 解析 EPUB。书库、笔记和阅读进度都保存在本机。
+Windows 本地 EPUB / PDF 阅读器。C++20 + Win32 / Direct2D / DirectWrite + WebView2，不使用 Electron、Node.js 运行时或 Python 解析 EPUB。书库、笔记和阅读进度都保存在本机。
 
 ## 安装
 
@@ -18,7 +18,7 @@ scoop install yldm/dr-reader
 ## 快速上手
 
 1. 首次启动会添加原创示例书《给阅读留一盏灯》，可以直接打开体验。
-2. 点“添加电子书”（Ctrl+O）导入自己的无 DRM EPUB，也可以把 EPUB 文件或文件夹拖进书库。文件选择窗口中按住 Ctrl 或 Shift 可多选，单本失败不影响其余图书，完成后统一显示失败原因。
+2. 点“添加电子书”（Ctrl+O）导入自己的无 DRM EPUB 或 PDF，也可以把文件或文件夹拖进书库。PDF 导入后由 pdf.js 读取一次页数、目录、封面和每页文字。文件选择窗口中按住 Ctrl 或 Shift 可多选，单本失败不影响其余图书，完成后统一显示失败原因。
 3. 点击封面开始阅读。按 `F8` 打开阅读设置，调整字体、字号、行距、主题和翻页方式。
 4. 选中正文会弹出菜单：高亮、下划线、记笔记、复制、书内搜索、查词典、问 AI。
 5. 进度自动保存，下次从书库“继续阅读”即可回到原处。
@@ -82,7 +82,7 @@ webview-profile/               WebView2 用户数据
 
 ## 当前边界
 
-当前针对无 DRM、可重排 EPUB。尚未实现 PDF、漫画 / 固定版式、竖排 / RTL 分页和云同步。分页位置采用“章节 + 相对位置”，改变字号后恢复到附近位置，不是 EPUB CFI。标注使用 UTF-16 文本偏移和前后文重定位，跨多个不同结构节点的复杂选区仍可能无法稳定恢复。
+当前针对无 DRM、可重排 EPUB 与 PDF。PDF 按原页显示（单页、双页或连续滚动），支持目录、进度、书签、书内搜索、选词查词 / 复制 / AI 问书；暂不支持 PDF 高亮与笔记，扫描版 PDF 没有文字层，不做 OCR，因而不能搜索和选词。尚未实现漫画 / 固定版式 EPUB、竖排 / RTL 分页和云同步。分页位置采用“章节 + 相对位置”，改变字号后恢复到附近位置，不是 EPUB CFI。标注使用 UTF-16 文本偏移和前后文重定位，跨多个不同结构节点的复杂选区仍可能无法稳定恢复。
 
 拆分参考 calibre 的处理思路，独立用 C++ 实现，**不是 calibre 转换管线的等价移植**：尚无完整 CSS cascade、复杂选择器、`@import` 和损坏 HTML 修复；巨型段落、表格、SVG、pre 等保持完整。字体混淆暂不解码；解析到明确 DRM 时拒绝导入。书籍脚本被移除并在 sandbox iframe 内禁用；资源从本地虚拟主机提供，不启动 HTTP 服务器。细节见 [架构说明](docs/architecture.md)。
 
@@ -123,6 +123,7 @@ docs/         架构、拆分策略与验证记录
 DR Reader 使用或参考了以下项目，感谢它们的作者与贡献者：
 
 - [pugixml](https://github.com/zeux/pugixml)、[nlohmann/json](https://github.com/nlohmann/json)、[toml++](https://github.com/marzer/tomlplusplus)、[miniz](https://github.com/richgel999/miniz)（均为 MIT）与 [SQLite](https://www.sqlite.org/)（公有领域）：EPUB 解析、设置、解压与数据存储。
+- [PDF.js](https://github.com/mozilla/pdf.js)（Apache-2.0）：PDF 渲染、文字层、目录与书内查找。
 - [StPageFlip](https://github.com/Nodlik/StPageFlip)（MIT，Nodlik）：软纸 / 硬纸翻页，修改后随源码位于 `web/vendor/page-flip`。
 - [grabfold](https://github.com/javocsoft/grabfold)（MIT，JavocSoft）：折页的折痕几何，随源码位于 `web/vendor/grabfold`。
 - [Material Symbols](https://github.com/google/material-design-icons)（Apache-2.0，Google）：界面图标。

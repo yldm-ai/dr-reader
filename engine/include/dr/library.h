@@ -36,6 +36,10 @@ class Library
     static std::string agent_chapter_file(size_t index);
     // Book details: OPF metadata re-read from the cached package, library state and word counts.
     Json info(const std::string &id) const;
+    // PDF books (dr/pdf.h, engine/src/pdf.cpp): the page text of pages `start`… as read by pdf.js,
+    // then the page count, outline, author and cover, which make the book readable and searchable.
+    void save_pdf_text(const std::string &id, size_t start, const Json &texts);
+    Json save_pdf_index(const std::string &id, const Json &index);
     Json settings() const;
     Json save_settings(const Json &settings);
     Json annotations(const std::string& id) const;

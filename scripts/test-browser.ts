@@ -1,9 +1,10 @@
 import { createServer } from 'vite';
 import { chromium } from 'playwright-core';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { AddressInfo } from 'node:net';
+import { fixturePdf } from '../tests/pdf-fixture.ts';
 
 const edge = process.env.DR_EDGE_PATH || [
   'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
@@ -18,13 +19,23 @@ const port = (server.httpServer.address() as AddressInfo).port;
 // Same compositing switch as the app's WebView2 environment (app/src/webview.cpp).
 const browser = await chromium.launch({ executablePath: edge, headless: true, args: ['--disable-prefer-compositing-to-lcd-text'] });
 try {
-  for (const name of ['toc_motion', 'toc_anchors', 'reader_touchpad', 'library_context_actions', 'library_back_to_top', 'library_sort', 'library_file_drop', 'toc_hierarchy', 'icon_fallback', 'footer_auto_hide', 'notifications', 'settings_interactions', 'system_theme', 'reader_completion', 'shelves', 'reader_layout', 'reader_interactions', 'settings_controls', 'reader_motion', 'motion_reuse', 'page_images', 'book_opening', 'agent_chat', 'production_smoke', 'production_motion']) {
+  for (const name of ['toc_motion', 'toc_anchors', 'reader_touchpad', 'library_context_actions', 'library_back_to_top', 'library_sort', 'library_file_drop', 'toc_hierarchy', 'icon_fallback', 'footer_auto_hide', 'notifications', 'settings_interactions', 'system_theme', 'reader_completion', 'shelves', 'reader_layout', 'reader_interactions', 'settings_controls', 'reader_motion', 'motion_reuse', 'page_images', 'book_opening', 'agent_chat', 'pdf_view', 'production_smoke', 'production_motion']) {
     if (process.env.DR_BROWSER_TEST && name !== process.env.DR_BROWSER_TEST) continue;
     const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
     const errors: string[] = [];
     page.on('pageerror', error => errors.push(error.message));
     if (name === 'reader_motion') await page.exposeFunction('captureMotion', (label: string) => page.locator('#page-surface').screenshot({ path: resolve(directory, `${label}.png`) }));
     if (name === 'book_opening') await page.exposeFunction('captureOpening', (label: string) => page.screenshot({ path: resolve(directory, `${label}.png`) }));
+    if (name === 'pdf_view') {
+      // The book's private copy and pdf.js's run-time assets, as the app's virtual hosts serve them.
+      await page.context().route('https://books.dr-reader.local/pdf-fixture/book.pdf', route =>
+        route.fulfill({ body: fixturePdf(), contentType: 'application/pdf', headers: { 'Access-Control-Allow-Origin': '*' } }));
+      await page.context().route(`http://127.0.0.1:${port}/pdfjs/**`, async route => {
+        const file = resolve('node_modules/pdfjs-dist', new URL(route.request().url()).pathname.replace(/^\/pdfjs\//, ''));
+        if (!file.startsWith(resolve('node_modules/pdfjs-dist')) || !existsSync(file)) return route.fulfill({ status: 404 });
+        await route.fulfill({ body: await readFile(file), contentType: file.endsWith('.wasm') ? 'application/wasm' : 'application/octet-stream' });
+      });
+    }
     try {
       await page.goto(`http://127.0.0.1:${port}/tests/${name}.html`);
       // reader_motion runs some twenty page turns, each with its eased landing and fade.

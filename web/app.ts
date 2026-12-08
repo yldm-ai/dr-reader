@@ -236,7 +236,7 @@ function render() {
     const card = document.createElement("button");
     card.className = "book-card";
     card.setAttribute("aria-label", `阅读 ${book.title}`);
-    card.innerHTML = `<div class="cover-wrap">${cover(book)}</div><h3>${escape(book.title)}</h3><div class="book-author">${escape(book.author)}</div><div class="book-status">${book.lastRead ? `<span class="progress-track"><i style="width:${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%"></i></span><span>已读 ${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%</span>` : '<span class="new-label">未读</span><span>EPUB</span>'}</div>`;
+    card.innerHTML = `<div class="cover-wrap">${cover(book)}</div><h3>${escape(book.title)}</h3><div class="book-author">${escape(book.author)}</div><div class="book-status">${book.lastRead ? `<span class="progress-track"><i style="width:${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%"></i></span><span>已读 ${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%</span>` : `<span class="new-label">未读</span><span>${escape(book.format || "EPUB")}</span>`}</div>`;
     card.dataset.bookId = book.id;
     if (selecting) {
       card.setAttribute("aria-label", `选择 ${book.title}`);
@@ -256,7 +256,7 @@ function render() {
     const add = document.createElement("button");
     add.id = "book-add";
     add.className = "shelf-card shelf-add book-add";
-    add.innerHTML = '<div class="cover-wrap"><span data-icon="plus"></span></div><strong>添加新书</strong><small>选择 EPUB 文件</small>';
+    add.innerHTML = '<div class="cover-wrap"><span data-icon="plus"></span></div><strong>添加新书</strong><small>选择 EPUB 或 PDF 文件</small>';
     add.onclick = () => importBooks();
     item.append(add);
     cards.append(item);
@@ -272,7 +272,7 @@ function render() {
         : "下一段故事，从这里开始";
     $("empty-state").querySelector("p")!.textContent = query
       ? "试试其他书名或作者。"
-      : "添加一本 EPUB，建立属于自己的书架。";
+      : "添加一本 EPUB 或 PDF，建立属于自己的书架。";
   }
 
   const authors = $("authors");
@@ -312,8 +312,44 @@ function setNavigation() {
   }
 }
 
+/**
+ * PDFs leave their pages, outline and cover to pdf.js (engine/src/pdf.cpp): read them once,
+ * after import or, if that was interrupted, before the book first opens.
+ */
+async function indexPdfs(list: Book[], discardUnreadable = false): Promise<string[]> {
+  const pending = list.filter(book => book.format === "PDF" && !book.pdfIndexed);
+  if (!pending.length) return [];
+  const { indexPdf } = await import("./pdf-document.ts");
+  const errors: string[] = [], unreadable: string[] = [];
+  for (const [index, book] of pending.entries()) {
+    const prefix = pending.length > 1 ? `（${index + 1}/${pending.length}）` : "";
+    busy(true, `正在读取 PDF${prefix}《${book.title}》…`);
+    try {
+      const indexed = await indexPdf(book, (done, total) =>
+        busy(true, `正在读取 PDF${prefix}《${book.title}》：${done} / ${total} 页`));
+      books = books.map(item => item.id === indexed.id ? indexed : item);
+    } catch (error) {
+      errors.push(`《${book.title}》：${errorMessage(error)}`);
+      unreadable.push(book.id);
+    }
+  }
+  // A PDF that pdf.js cannot open was only just added (the engine checks no more than its
+  // header): take it out again rather than leave a book that never opens.
+  if (discardUnreadable && unreadable.length) {
+    const result = await call<{ deleted: string[] }>("books.delete", { ids: unreadable }).catch(() => ({ deleted: [] as string[] }));
+    books = books.filter(book => !result.deleted.includes(book.id));
+  }
+  return errors;
+}
+
 async function openBook(id: string, coverElement: HTMLElement | null = null) {
   libraryOverlays.dismiss();
+  if (books.some(book => book.id === id && book.format === "PDF" && !book.pdfIndexed)) {
+    const errors = await indexPdfs(books.filter(book => book.id === id));
+    busy(false);
+    render();
+    if (errors.length) { toast(`读取 PDF 失败：${errors.join("\n")}`, "error"); return; }
+  }
   const selected = books.find(book => book.id === id);
   const paper = readingPalette(settings?.reading.theme || "light");
   $("busy").style.setProperty("--opening-background", paper.paper);
@@ -438,11 +474,16 @@ $("delete-book-confirm").onclick = async () => {
 
 /** Imports the books chosen in the file picker, or the files dropped on the library. */
 async function importBooks(dropped?: File[]) {
-  busy(true, "正在导入 EPUB，C++ 正在解析与拆分章节…");
+  busy(true, "正在导入电子书，C++ 正在解析与拆分章节…");
   try {
+    const known = new Set(books.map(book => book.id));
     const result = await call<{ books: Book[]; errors: string[]; imported: number }>(
       dropped ? "import.dropped" : "import", {}, dropped);
     books = result.books;
+    render();
+    const unread = await indexPdfs(books.filter(book => !known.has(book.id)), true);
+    result.errors.push(...unread);
+    result.imported -= unread.length;
     render();
     if (result.errors.length)
       toast((result.imported ? `已导入 ${result.imported} 本，以下未导入：\n` : "") + result.errors.join("\n"), "error");
@@ -589,4 +630,11 @@ try {
   document.body.classList.remove("booting");
   // The window draws a native placeholder behind the (transparent) view until this point.
   call("ready").catch(() => {});
+}
+// PDFs opened with the program (command-line imports) are read once the library shows.
+if (books.some(book => book.format === "PDF" && !book.pdfIndexed)) {
+  const errors = await indexPdfs(books);
+  busy(false);
+  render();
+  if (errors.length) toast(`读取 PDF 失败：\n${errors.join("\n")}`, "error");
 }

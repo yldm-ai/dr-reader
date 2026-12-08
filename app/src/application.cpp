@@ -137,7 +137,9 @@ void lookup_in_dr_dict(HWND owner, const std::string &word, const std::optional<
 std::wstring short_title(const std::wstring& title,size_t max=20){size_t count=0;for(size_t i=0;i<title.size();++i){if(IS_LOW_SURROGATE(title[i]))continue;if(count++==max)return title.substr(0,i)+L"…";}return title;}
 bool is_epub(const fs::path &path)
 {
-    return _wcsicmp(path.extension().c_str(), L".epub") == 0;
+    for (auto extension : {L".epub", L".pdf"})
+        if (_wcsicmp(path.extension().c_str(), extension) == 0) return true;
+    return false;
 }
 // The books among files dropped from Explorer: EPUB files as given, and the EPUB files inside
 // dropped folders (recursively, in path order), as calibre's "add books from directories"
@@ -158,12 +160,12 @@ std::vector<fs::path> dropped_books(const std::vector<fs::path> &dropped, Json &
                  !error && it != end; it.increment(error))
                 if (is_epub(it->path()) && it->is_regular_file(error)) found.push_back(it->path());
             if (error) errors.push_back(utf8(path.filename()) + ": 无法读取文件夹");
-            else if (found.empty()) errors.push_back(utf8(path.filename()) + ": 文件夹中没有 EPUB 文件");
+            else if (found.empty()) errors.push_back(utf8(path.filename()) + ": 文件夹中没有可导入的电子书");
             std::sort(found.begin(), found.end());
             for (auto &book : found) add(book);
         }
         else if (!is_epub(path))
-            errors.push_back(utf8(path.filename()) + ": 不是 EPUB 文件");
+            errors.push_back(utf8(path.filename()) + ": 不是支持的电子书格式");
         else
             add(path);
     }
@@ -244,9 +246,9 @@ std::vector<fs::path> Application::pick_books()
     Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
     if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
         throw std::runtime_error("无法打开文件选择器");
-    COMDLG_FILTERSPEC filters[] = {{L"EPUB 电子书", L"*.epub"}};
-    dialog->SetFileTypes(1, filters);
-    dialog->SetTitle(L"添加 EPUB 到书库");
+    COMDLG_FILTERSPEC filters[] = {{L"电子书（EPUB / PDF）", L"*.epub;*.pdf"}, {L"EPUB", L"*.epub"}, {L"PDF", L"*.pdf"}};
+    dialog->SetFileTypes(static_cast<UINT>(std::size(filters)), filters);
+    dialog->SetTitle(L"添加电子书到书库");
     DWORD options = 0;
     if (FAILED(dialog->GetOptions(&options)) ||
         FAILED(dialog->SetOptions(options | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM)))
@@ -547,6 +549,13 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
                     result = {{"chars", library_.chapter_lengths(params.at("id"))}};
                 else if (method == "book.info")
                     result = library_.info(params.at("id"));
+                else if (method == "pdf.text")
+                {
+                    library_.save_pdf_text(params.at("id"), params.at("start").get<size_t>(), params.at("texts"));
+                    result = true;
+                }
+                else if (method == "pdf.index")
+                    result = library_.save_pdf_index(params.at("id"), params);
                 else if (method == "notes.export")
                 {
                     const auto book_id = params.at("id").get<std::string>();

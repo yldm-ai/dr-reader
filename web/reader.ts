@@ -23,13 +23,15 @@ import { OverlayScrollbar } from "./scrollbar.ts";
 import { ColorPicker } from "./color-picker.ts";
 import { bookPages, chapterTextLength } from "./book-pages.ts";
 import { htmlFromXhtml } from "./xhtml.ts";
-import { tocAnchor, tocSelectionIndex } from "./toc-selection.ts";
+import { pdfTocHref, tocAnchor, tocSelectionIndex } from "./toc-selection.ts";
 import { AgentChat } from "./agent-chat.ts";
 import { excerptAround } from "./agent-prompt.ts";
 import type { ReadingContext } from "./agent-prompt.ts";
 import { shortTitle } from "./title.ts";
 import { DEFAULT_PALETTE, normalizeColor, paint, pushColor } from "./highlight-colors.ts";
 import type { ReadingSettings } from "./settings-state.ts";
+// pdf.js is loaded with the first PDF book (openPdf), not with the reader.
+import type { PdfView } from "./pdf-view.ts";
 import type { Annotation, AnnotationStyle, ApplicationSettings, Book, Dictionary, Settings, TextAnchor } from "./types.ts";
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -100,6 +102,10 @@ export class Reader {
   appSettings!: ApplicationSettings;
   annotations: Annotation[] = [];
   doc: Document | null = null;
+  /** PDF books are shown by pdf.js in #pdf-view instead of the chapter frame (pdf-view.ts). */
+  pdf: PdfView | null = null;
+  /** The last PDF page is in view: saved as the end of the book (progress 100 %). */
+  pdfFinished = false;
   style: HTMLStyleElement | null = null;
   annotationLayer: AnnotationLayer | null = null;
   annotationTheme?: string;
@@ -583,12 +589,22 @@ export class Reader {
       toast(errorMessage(error), "error");
     }
     this.notes();
-    this.loadBookStats(book);
+    const pdf = this.isPdf();
+    $("reader-view").dataset.format = pdf ? "PDF" : "EPUB";
+    $("page-surface").hidden = pdf;
+    $("pdf-view").hidden = !pdf;
+    if (!pdf) this.loadBookStats(book);
+    else this.bookStats = null;
     this.apply(settings);
     // The library always shows the title bar; a book opened with the toolbar still collapsed
     // takes it away again, exactly as the collapse button would.
     if (this.settings?.showToolbar === false) this.syncTitlebarWithToolbar(false);
     const position = book.position;
+    if (pdf) {
+      await this.openPdf(book, position?.chapter || 0, position?.ratio || 0);
+      if (book.warnings?.length) toast(book.warnings[0]);
+      return;
+    }
     await this.load(position?.chapter || 0, position?.ratio || 0);
     if (!this.doc) {
       this.book = null;
@@ -598,6 +614,75 @@ export class Reader {
       toast(
         `这本书有 ${book.warnings.length} 条兼容性提示，可查看本地 book.json。`,
       );
+  }
+
+  isPdf(): boolean { return this.book?.format === "PDF"; }
+
+  /** The PDF view's layout from the reading settings; a spread needs as much room as EPUB's. */
+  pdfLayout(): { mode: "scroll" | "paged"; double: boolean } {
+    const mode = this.settings?.mode === "scroll" ? "scroll" : "paged";
+    return { mode, double: mode === "paged" && this.settings?.layout === "double" && $("pdf-view").clientWidth >= 640 };
+  }
+
+  async openPdf(book: Book, page: number, ratio: number): Promise<void> {
+    if (!this.pdf) {
+      const { PdfView } = await import("./pdf-view.ts");
+      const view = new PdfView($<HTMLDivElement>("pdf-container"));
+      view.onPosition = (page, ratio) => {
+        if (!this.isPdf()) return;
+        this.chapter = page;
+        this.ratio = ratio;
+        this.report();
+      };
+      view.onSelection = range => { if (this.isPdf()) this.showSelectionMenu(range); };
+      // Wheel notches turn pages in the paged layouts, as in the chapter frame.
+      view.container.addEventListener("wheel", event => {
+        if (this.isPdf() && this.settings?.mode === "paged") void this.wheel(event);
+      }, { passive: false });
+      this.pdf = view;
+    }
+    this.loading = true;
+    $("reader-loading").hidden = true;
+    try {
+      await this.pdf.load(book, this.pdfLayout(), page, ratio);
+    } catch (error) {
+      this.book = null;
+      throw new Error(`无法打开 PDF：${errorMessage(error)}`);
+    } finally {
+      this.loading = false;
+    }
+    if (this.book !== book) return;
+    this.chapter = Math.min(page, Math.max(0, book.chapters.length - 1));
+    this.ratio = ratio;
+    this.report();
+  }
+
+  /** The footer and toolbar state for a PDF page, then a debounced save as for chapters. */
+  reportPdf() {
+    const book = this.book!, pdf = this.pdf!;
+    const total = Math.max(1, pdf.pages || book.chapters.length);
+    const pages = pdf.visiblePages();
+    const progress = Math.min(.999, (this.chapter + this.ratio) / total);
+    const container = pdf.container;
+    // The last page in view (scrolled to its end when scrolling) finishes the book, like 完.
+    const last = pages[pages.length - 1] >= total - 1 &&
+      (this.settings?.mode === "paged" || container.scrollTop + container.clientHeight >= container.scrollHeight - 4);
+    this.pdfFinished = last;
+    this.activeToc();
+    $("chapter-label").textContent = this.sectionTitle;
+    const shown = pages.length > 1 ? `${pages[0] + 1}–${pages[1] + 1}` : `${pages[0] + 1}`;
+    $("page-indicator").textContent = `${shown} / ${total}`;
+    $("reader-location").textContent = `第 ${shown} / ${total} 页`;
+    $("reader-percent").textContent = `${last ? 100 : Math.min(99, Math.round(progress * 100))}%`;
+    $<HTMLInputElement>("reading-progress").value = String(Math.round(progress * 1000));
+    $<HTMLButtonElement>("prev-page").disabled = this.chapter === 0 && this.ratio <= 0;
+    $<HTMLButtonElement>("next-page").disabled = last && this.settings?.mode === "paged";
+    $("book-pages").hidden = true;
+    this.updateMark();
+    // The page text for 问书 (readingContext) is read ahead of the question.
+    void pdf.prefetch(pages);
+    clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => this.flush(), 450);
   }
 
   tab(name: string): void {
@@ -688,7 +773,9 @@ export class Reader {
 
   activeToc(scroll = true) {
     if (!this.book) return;
-    const href = this.book.chapters[this.chapter]?.href;
+    let href = this.book.chapters[this.chapter]?.href;
+    // A PDF outline names some pages only: the reading page belongs to the last entry at or before it.
+    if (this.isPdf()) href = pdfTocHref(this.book.toc, this.chapter) ?? href;
     const root = $("toc-content");
     const previous = root.querySelector<HTMLElement>(".toc-entry.active");
     const view = this.doc?.defaultView;
@@ -937,6 +1024,18 @@ export class Reader {
     if (!this.book) return;
     // Explicit navigation invalidates old input; a queued page turn across chapters does not.
     if (!direction) this.navigationRevision = (this.navigationRevision ?? 0) + 1;
+    if (this.isPdf()) {
+      // Chapters are pages: TOC entries, bookmarks, search results and the progress bar all land here.
+      if (!this.pdf?.open) return;
+      this.hideSelection();
+      const page = Math.min(chapter, this.book.chapters.length - 1);
+      if (query) this.pdf.search(query, page);
+      else {
+        this.pdf.clearSearch();
+        this.pdf.goto(page, chapter >= this.book.chapters.length ? 1 : ratio);
+      }
+      return;
+    }
     clearTimeout(this.saveTimer);
     clearTimeout(this.tapTimer);
     await this.flush();
@@ -1191,6 +1290,13 @@ export class Reader {
       "--reading-width",
       `${this.settings.width * (spreadRequested ? 2 : 1)}px`,
     );
+    if (this.isPdf()) {
+      // Original pages: only the reading mode and the spread apply; fonts and margins do not.
+      const layout = this.pdfLayout();
+      $("reader-view").dataset.layout = layout.double ? "double" : "single";
+      this.pdf?.setLayout(layout);
+      return;
+    }
     if (!this.doc || !this.style) return;
     this.reflowing = true;
     this.layoutViewport = `${this.doc.defaultView!.innerWidth}x${this.doc.defaultView!.innerHeight}`;
@@ -1652,6 +1758,7 @@ export class Reader {
   }
 
   report() {
+    if (this.isPdf() && this.pdf?.open) return this.reportPdf();
     if (!this.doc || !this.book) return;
     const doc = this.doc;
     const view = doc.defaultView!;
@@ -1689,10 +1796,11 @@ export class Reader {
     clearTimeout(this.saveTimer);
     let waited = false;
     while (this.motion.busy) { waited = true; await this.motion.finished(); }
-    if (!this.book || !this.doc || this.loading) return;
+    const pdf = this.isPdf();
+    if (!this.book || (!this.doc && !(pdf && this.pdf?.open)) || this.loading) return;
     if (waited) { this.report(); clearTimeout(this.saveTimer); }
     const id = this.book.id;
-    const position = { chapter: this.chapter, ratio: this.ratio };
+    const position = pdf && this.pdfFinished ? { chapter: this.book.chapters.length, ratio: 0 } : { chapter: this.chapter, ratio: this.ratio };
     try {
       const book = await call<Book>("position", { id, position });
       if (this.book?.id === id) this.book = book;
@@ -1737,7 +1845,8 @@ export class Reader {
       backlog.count++;
       this.motion?.setSpeed(Math.min(10, 1 + (backlog.count - 1) * .6));
     }
-    const holdCursor = mode === "paged";
+    // PDF pages switch without the frame reload that flashes the cursor.
+    const holdCursor = mode === "paged" && !this.isPdf();
     if (holdCursor && this.turnCursorHolds++ === 0)
       call("cursor.hold", { cursor: "current" }).catch(() => { /* The browser test host has no window. */ });
     this.turnQueue = this.turnQueue.then(async () => {
@@ -1766,6 +1875,10 @@ export class Reader {
   }
 
   async turnPage(direction: number, corner: Corner = "top", requestedAt?: number): Promise<void> {
+    if (this.isPdf()) {
+      if (this.pdf?.open && !this.loading) { this.hideSelection(); this.pdf.turn(direction); }
+      return;
+    }
     if (!this.doc || this.loading) return;
     this.hideSelection();
     const view = this.doc.defaultView!;
@@ -1889,6 +2002,7 @@ export class Reader {
     if ($("selection-menu").hidden) return false;
     this.hideSelection();
     this.doc?.getSelection()?.removeAllRanges();
+    if (this.isPdf()) document.getSelection()?.removeAllRanges();
     return true;
   }
 
@@ -1926,9 +2040,11 @@ export class Reader {
     $("mark-palette").hidden = true;
     this.paletteStyle = "";
     const actions = this.appSettings.selectionActions;
-    $("selection-highlight-group").hidden = !actions.highlight;
-    $("selection-underline-group").hidden = !actions.underline;
-    $("selection-note").hidden = !actions.note;
+    // PDF pages take no highlights or notes yet: their text has no saved anchors.
+    const markable = !this.isPdf();
+    $("selection-highlight-group").hidden = !actions.highlight || !markable;
+    $("selection-underline-group").hidden = !actions.underline || !markable;
+    $("selection-note").hidden = !actions.note || !markable;
     $("selection-note-label").textContent = existing?.note ? "编辑笔记" : "记笔记";
     $("selection-note-delete").hidden = !existing?.note;
     $("selection-copy").hidden = !actions.copy;
@@ -2349,8 +2465,10 @@ export class Reader {
   readingContext(): ReadingContext | null {
     if (!this.book) return null;
     const chapter = this.book.chapters[this.chapter];
-    const text = this.doc?.body && !this.atEnd() ? textIndex(this.doc).text : "";
-    const { text: excerpt, partial } = excerptAround(text, this.ratio);
+    // A PDF's "chapter" is the page or spread in view; its text was read ahead (reportPdf).
+    const text = this.isPdf() ? (this.pdf?.visiblePages().map(page => this.pdf!.text(page)).join("\n\n") ?? "")
+      : this.doc?.body && !this.atEnd() ? textIndex(this.doc).text : "";
+    const { text: excerpt, partial } = excerptAround(text, this.isPdf() ? 0 : this.ratio);
     return { title: this.book.title, author: this.book.author, chapterTitle: this.sectionTitle || chapter?.title,
       chapter: chapter ? this.chapter : undefined, excerpt, partial };
   }
@@ -2483,6 +2601,10 @@ export class Reader {
     this.hideNotePeek();
     this.annotationLayer?.clear();
     this.annotationLayer = null;
+    this.pdf?.close();
+    this.pdfFinished = false;
+    $("pdf-view").hidden = true;
+    $("page-surface").hidden = false;
     this.doc = null;
     this.style = null;
     this.pageTail = null;

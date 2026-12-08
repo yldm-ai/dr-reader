@@ -3412,3 +3412,20 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .agent-control > .icon-button:hover:not(:disabled) { color: var(--text); }
 .agent-model-error { color: var(--danger); }
 .ask-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* PDF books (pdf-view.ts): pdf.js pages on the reading paper. pdf.js needs an absolutely
+   positioned scroll container; its own page borders are off, the page keeps the reader's shadow. */
+.pdf-view { position: relative; flex: 1; min-height: 0; width: 100%; }
+.pdf-view[hidden] { display: none; }
+.pdf-container { position: absolute; inset: 0; overflow: auto; outline: none; background: var(--reading-paper, var(--paper)); background-image: var(--reading-texture, none); }
+.pdf-container[data-mode="paged"] { overflow: hidden; }
+.pdf-container .pdfViewer { padding: 16px 0; }
+.pdf-container[data-mode="paged"] .pdfViewer { display: flex; justify-content: center; align-items: center; min-height: 100%; padding: 12px 0; box-sizing: border-box; }
+.pdf-container .pdfViewer .page { margin: 0 auto 16px; box-shadow: var(--shadow); }
+.pdf-container[data-mode="paged"] .pdfViewer .page { margin: 0 auto; }
+.pdf-container .pdfViewer .spread { display: flex; justify-content: center; gap: 0; }
+.pdf-container[data-mode="paged"] .pdfViewer .spread .page { margin: 0; }
+/* PDF pages keep their own type: the font size has nothing to change. */
+.reader-view[data-format="PDF"] .quick-font,
+.reader-view[data-format="PDF"] .quick-divider:has(+ .quick-font) { display: none; }
+.pdf-container .textLayer ::selection { background: color-mix(in srgb, var(--accent, #2383e2) 35%, transparent); }

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self' https://books.dr-reader.local 'unsafe-inline'; img-src 'self' https://books.dr-reader.local data:; connect-src 'self' https://books.dr-reader.local; font-src 'self' https://books.dr-reader.local; frame-src 'self' about:; object-src 'none'"
+      content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' https://books.dr-reader.local 'unsafe-inline'; img-src 'self' https://books.dr-reader.local data:; connect-src 'self' https://books.dr-reader.local; font-src 'self' https://books.dr-reader.local; frame-src 'self' about:; object-src 'none'"
     />
     <title>DR Reader</title>
     <link rel="icon" type="image/svg+xml" href="../resources/dr-reader.svg" />
@@ -294,6 +294,10 @@
               <div id="reader-loading" class="reader-loading" hidden>
                 正在打开这一页…
               </div>
+            </div>
+            <!-- PDF books: pdf.js pages in place of the chapter frame (pdf-view.ts). -->
+            <div id="pdf-view" class="pdf-view" hidden>
+              <div id="pdf-container" class="pdf-container" tabindex="-1"><div class="pdfViewer"></div></div>
             </div>
             <div class="reader-pagination">
               <button id="prev-page" class="text-button">

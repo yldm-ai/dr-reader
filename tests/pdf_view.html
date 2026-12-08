@@ -1,0 +1,98 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF reading regression</title>
+<!-- Absolute paths: web/pdf-document.ts finds pdf.js's assets at <base>/pdfjs/ (scripts/test-browser.ts routes them). -->
+<base href="/">
+<link rel="stylesheet" href="/web/styles.css">
+<pre id="result">RUNNING</pre>
+<div class="pdf-view" style="position:relative;width:900px;height:640px">
+  <div id="pdf-container" class="pdf-container" tabindex="-1"><div class="pdfViewer"></div></div>
+</div>
+<script type="module">
+// The host bridge: record pdf.text / pdf.index as the engine would receive them.
+const listeners = [], calls = [];
+window.chrome = { webview: {
+  addEventListener: (_type, listener) => listeners.push(listener),
+  postMessage: message => {
+    calls.push(message);
+    const result = message.method === 'pdf.index' ? { ...book, pdfIndexed: true } : {};
+    setTimeout(() => listeners.forEach(listener => listener({ data: { id: message.id, result } })));
+  },
+} };
+const book = { id: 'pdf-fixture', title: 'fixture', author: '', format: 'PDF', file: 'book.pdf', chapters: [], toc: [], bookmarks: [], progress: 0 };
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async (predicate, message) => {
+  for (let i = 0; i < 500; i++) { if (await predicate()) return; await new Promise(resolve => setTimeout(resolve, 20)); }
+  throw Error(`timed out: ${typeof message === 'function' ? message() : message}`);
+};
+try {
+  const { indexPdf } = await import('/web/pdf-document.ts');
+  const { PdfView } = await import('/web/pdf-view.ts');
+  const { pdfTocHref } = await import('/web/toc-selection.ts');
+
+  // Import: every page's text reaches the engine, then the outline, author and a cover.
+  const progress = [];
+  await indexPdf(book, (done, total) => progress.push(`${done}/${total}`));
+  check(progress.join() === '1/3,2/3,3/3', `progress must count pages: ${progress}`);
+  const texts = calls.filter(call => call.method === 'pdf.text').flatMap(call => call.params.texts);
+  check(texts.length === 3 && texts[0].includes('Page one alpha') && texts[2].includes('lantern'), `page texts: ${JSON.stringify(texts)}`);
+  const index = calls.find(call => call.method === 'pdf.index').params;
+  check(index.pages === 3 && !index.scanned && index.author === 'Fixture Writer', `index: ${JSON.stringify({ ...index, cover: '' })}`);
+  check(JSON.stringify(index.toc) === JSON.stringify([{ title: 'Opening', page: 0, depth: 0 }, { title: 'Lantern', page: 2, depth: 0 }]), `outline: ${JSON.stringify(index.toc)}`);
+  check(index.cover.startsWith('data:image/jpeg;base64,') && index.cover.length < 150 * 1024, 'cover must be a JPEG that fits one host message');
+  const toc = [{ href: 'page-1' }, { href: 'page-3' }];
+  check(pdfTocHref(toc, 1) === 'page-1' && pdfTocHref(toc, 2) === 'page-3', 'a page belongs to the outline entry before it');
+
+  // Reading: one page at a time, restored position, page turns and the text layer.
+  const view = new PdfView(document.getElementById('pdf-container'));
+  const positions = [];
+  view.onPosition = (page, ratio) => positions.push([page, ratio]);
+  await view.load(book, { mode: 'paged', double: false }, 1, 0);
+  await until(() => positions.some(([page]) => page === 1), 'restored page');
+  check(view.pages === 3 && view.position().page === 1, `restored position: ${JSON.stringify(view.position())}`);
+  check(view.turn(1) && view.position().page === 2, 'next page');
+  check(!view.turn(1), 'turning past the last page must report the end');
+  check(view.turn(-1) && view.position().page === 1, 'previous page');
+  await until(() => document.querySelector('.page[data-page-number="2"] .textLayer span'), 'text layer');
+  check(document.querySelector('.page[data-page-number="2"] .textLayer').textContent.includes('bravo'), 'selectable text layer');
+
+  // Selection reaches the reader with the page's text.
+  const selected = [];
+  view.onSelection = range => selected.push(range.toString());
+  const span = [...document.querySelectorAll('.page[data-page-number="2"] .textLayer span')].find(item => item.textContent.includes('bravo'));
+  const range = document.createRange();
+  range.selectNodeContents(span);
+  document.getSelection().removeAllRanges();
+  document.getSelection().addRange(range);
+  span.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  await until(() => selected.length, 'selection callback');
+  check(selected[0].includes('bravo'), `selected text: ${selected[0]}`);
+
+  // Text for the AI context, read ahead per page.
+  await view.prefetch(view.visiblePages());
+  check(view.text(1).includes('second page'), 'page text for questions');
+
+  // Continuous scrolling keeps the page; two pages side by side show the spread holding it.
+  view.setLayout({ mode: 'scroll', double: false });
+  await until(() => view.position().page === 1, () => `scroll mode keeps the page: ${JSON.stringify(view.position())} ${document.getElementById('pdf-container').scrollTop} ${[...document.querySelectorAll('.pdfViewer .page')].map(page => page.offsetTop + '/' + page.offsetHeight)}`);
+  view.setLayout({ mode: 'paged', double: true });
+  check(view.visiblePages().includes(1) && view.visiblePages().length === 2, `a spread shows two pages: ${view.visiblePages()}`);
+  view.setLayout({ mode: 'scroll', double: false });
+  view.goto(2, .5);
+  await until(() => view.position().page === 2 && Math.abs(view.position().ratio - .5) < .05, 'scroll ratio');
+
+  // In-book search jumps to the page with the match.
+  view.goto(0);
+  view.search('lantern', 0);
+  await until(() => view.position().page === 2 && document.querySelector('.textLayer .highlight'), 'search jumps to the match');
+  view.clearSearch();
+
+  view.close();
+  check(!document.querySelector('.pdfViewer .page'), 'closing removes the pages');
+  document.getElementById('result').textContent = 'PASS';
+  document.documentElement.dataset.result = 'pass';
+} catch (error) {
+  document.getElementById('result').textContent = String(error?.stack || error);
+  document.documentElement.dataset.result = 'fail';
+}
+</script>

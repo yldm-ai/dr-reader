@@ -20,6 +20,11 @@ export interface Book {
   lastRead?: number;
   addedAt?: number;
   progress: number;
+  /** "EPUB" (also when absent, for older imports) or "PDF". */
+  format?: string;
+  /** PDF: the private copy in the book directory, and whether pdf.js has read its pages yet. */
+  file?: string;
+  pdfIndexed?: boolean;
   warnings?: string[];
 }
 

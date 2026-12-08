@@ -7,6 +7,20 @@ export function tocAnchor(href: string): string {
   try { return decodeURIComponent(fragment); } catch { return fragment; }
 }
 
+/**
+ * PDF books: TOC hrefs are "page-N" (1-based), one per outline entry. The entry that owns a page
+ * (0-based) is the last one starting at or before it; undefined before the first entry.
+ */
+export function pdfTocHref(toc: readonly TocItem[], page: number): string | undefined {
+  let best: string | undefined, bestPage = -1;
+  for (const item of toc) {
+    const match = /^page-(\d+)$/.exec(item.href);
+    const start = match ? Number(match[1]) - 1 : -1;
+    if (start >= 0 && start <= page && start > bestPage) { best = item.href; bestPage = start; }
+  }
+  return best;
+}
+
 /** A document can contain many TOC anchors; only one heading owns the reading position. */
 export function tocSelectionIndex(toc: readonly TocItem[], href?: string,
   location: { anchor?: string; positions?: ReadonlyMap<number, number>; offset?: number } = {}): number {

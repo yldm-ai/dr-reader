@@ -17,6 +17,7 @@ $dependencyLicenses = @{
  'stpageflip.txt' = 'web/vendor/page-flip/LICENSE'
  'grabfold.txt' = 'web/vendor/grabfold/LICENSE'
  'material-symbols.txt' = 'node_modules/@material-symbols/svg-400/LICENSE'
+ 'pdfjs.txt' = 'node_modules/pdfjs-dist/LICENSE'
 }
 foreach ($entry in $dependencyLicenses.GetEnumerator()) {
  $sourceLicense = Join-Path $projectRoot $entry.Value

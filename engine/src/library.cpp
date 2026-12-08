@@ -1,4 +1,5 @@
 #include "dr/library.h"
+#include "dr/pdf.h"
 #include "dr/sections.h"
 #include "dr/settings.h"
 #include "dr/splitter.h"
@@ -213,7 +214,9 @@ Json Library::import_book(const fs::path &file)
         fs::remove_all(stage);
     try
     {
-        auto book = import_epub(file, stage);
+        auto extension = utf8(file.extension());
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        auto book = extension == ".pdf" ? import_pdf(file, stage) : import_epub(file, stage);
         book["id"] = id;
         book["addedAt"] = now();
         book["lastRead"] = 0;

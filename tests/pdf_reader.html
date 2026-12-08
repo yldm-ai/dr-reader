@@ -88,6 +88,14 @@ try {
 
   // Resting on the tip previews the note.
   layer(1).dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, ...center(tip()) }));
+  // The tip lies under the text layer: whatever is on top there (often a glyph span, which pdf.js
+  // gives a text cursor) must show the hand, so the tip reads as clickable.
+  {
+    const at = center(tip()), under = doc.elementFromPoint(at.clientX, at.clientY);
+    check(win.getComputedStyle(under).cursor === 'pointer', `cursor over the tip: ${win.getComputedStyle(under).cursor} on ${under.tagName}.${under.className}`);
+    const glyph = layer(1).querySelector('span');
+    check(win.getComputedStyle(glyph).cursor === 'pointer', `a glyph span over a tip shows the hand: ${win.getComputedStyle(glyph).cursor}`);
+  }
   await until(() => !doc.getElementById('note-peek').hidden, 'note preview');
   check(doc.getElementById('note-peek-text').textContent === '原创的页边笔记', 'the preview shows the note');
 

@@ -3441,7 +3441,10 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .pdf-container .dr-pdf-underline { height: 2px; margin-top: var(--pdf-underline-gap, 1px); border-radius: 0; }
 .pdf-container .dr-pdf-note-tip { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -3px; font: normal 400 14px/14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; text-align: center; }
 .pdf-container .dr-pdf-note-tip-svg { background: currentColor; mask: var(--tip-mask) center / contain no-repeat; }
-.pdf-container[data-over-tip] .textLayer { cursor: pointer; }
+/* Tips lie under the text layer and are hit-tested by position (pdf-view.ts tipAt). Over one, the
+   hand must win over pdf.js's own `.textLayer :is(span, br) { cursor: text }` on the glyph spans. */
+.pdf-container[data-over-tip] .textLayer,
+.pdf-container[data-over-tip] .textLayer :is(span, br) { cursor: pointer; }
 /* PDF pages keep their own type: the font size has nothing to change. */
 .reader-view[data-format="PDF"] .quick-font,
 .reader-view[data-format="PDF"] .quick-divider:has(+ .quick-font) { display: none; }

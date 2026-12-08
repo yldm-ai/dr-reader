@@ -36,6 +36,8 @@ async function turn(effect, direction, spread, corner) {
     frames: animation.effect.getKeyframes(), duration: animation.effect.getTiming().duration }));
   const copies = [...host.querySelectorAll('.page-motion .motion-page iframe')];
   check(copies.every(copy => copy.contentWindow.CSS.highlights.get('mark')?.size === 1), 'resident documents must preserve highlights');
+  // Copies are sandboxed as the chapter frame is (motion.ts snapshot): no scripts in either.
+  check(copies.length && copies.every(copy => copy.getAttribute('sandbox') === 'allow-same-origin'), 'chapter copies stay sandboxed');
   // Completing the geometry creates the landing fade in a later microtask.
   while (!ended) {
     for (const animation of host.querySelector('.page-motion')?.getAnimations({subtree:true}) ?? []) animation.finish();

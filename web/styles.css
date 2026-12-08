@@ -3434,13 +3434,13 @@ body[data-animations="false"] .reader-footer { transition: none; }
    (both z-index 0, the text layer later), multiplied as a whole onto the rendered page so its
    glyphs stay dark and overlapping blocks do not darken each other. Clicks and hovers reach the
    text layer; PdfView finds marks and tips by position. */
-.pdf-container .dr-pdf-marks { position: absolute; inset: 0; z-index: 0; pointer-events: none; mix-blend-mode: multiply; }
-.pdf-container .dr-pdf-mark { position: absolute; border-radius: 1px; }
+:is(.pdf-container, .pdf-turn-stage) .dr-pdf-marks { position: absolute; inset: 0; z-index: 0; pointer-events: none; mix-blend-mode: multiply; }
+:is(.pdf-container, .pdf-turn-stage) .dr-pdf-mark { position: absolute; border-radius: 1px; }
 /* The block's top is the measured glyph bottom; the margin is the 设置 → 标注 gap
    (--pdf-underline-gap, default 1px), checked on a Chinese and an English book. */
-.pdf-container .dr-pdf-underline { height: 2px; margin-top: var(--pdf-underline-gap, 1px); border-radius: 0; }
-.pdf-container .dr-pdf-note-tip { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -3px; font: normal 400 14px/14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; text-align: center; }
-.pdf-container .dr-pdf-note-tip-svg { background: currentColor; mask: var(--tip-mask) center / contain no-repeat; }
+:is(.pdf-container, .pdf-turn-stage) .dr-pdf-underline { height: 2px; margin-top: var(--pdf-underline-gap, 1px); border-radius: 0; }
+:is(.pdf-container, .pdf-turn-stage) .dr-pdf-note-tip { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -3px; font: normal 400 14px/14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; text-align: center; }
+:is(.pdf-container, .pdf-turn-stage) .dr-pdf-note-tip-svg { background: currentColor; mask: var(--tip-mask) center / contain no-repeat; }
 /* Tips lie under the text layer and are hit-tested by position (pdf-view.ts tipAt). Over one, the
    hand must win over pdf.js's own `.textLayer :is(span, br) { cursor: text }` on the glyph spans. */
 .pdf-container[data-over-tip] .textLayer,
@@ -3448,4 +3448,20 @@ body[data-animations="false"] .reader-footer { transition: none; }
 /* PDF pages keep their own type: the font size has nothing to change. */
 .reader-view[data-format="PDF"] .quick-font,
 .reader-view[data-format="PDF"] .quick-divider:has(+ .quick-font) { display: none; }
+/* PDF page turns (pdf-view.ts): over the page or spread, laid exactly on it, either the reader's page
+   motion runs on a picture of it in the stage's frame (turnStage), or slides, covers and fades move
+   pictures of the pages in the stage itself (stripTurn, pdf-strip.ts), with the frame put away.
+   PDF spreads have no spine, so the turn shows none either. */
+.pdf-turn-stage { position: absolute; z-index: 1; pointer-events: none; contain: layout paint; }
+.pdf-turn-stage #book-frame { background: transparent; }
+/* PDF pages are not recoloured with the theme: their sheets, and a single page's blank back as it
+   folds over, are white paper rather than the reading paper. */
+.pdf-turn-stage :is(.motion-page, .stpageflip-page) { background: #fff; background-image: none; }
+.pdf-turn-stage[data-strip] > #book-frame { visibility: hidden; }
+.pdf-turn-stage > .pdf-picture { will-change: transform; }
+.pdf-turn-stage[data-mode="cover"] > .pdf-picture { box-shadow: 0 0 28px #00000029, 0 0 2px #0000001f; }
+.pdf-picture-page { position: absolute; overflow: hidden; background: #fff; isolation: isolate; }
+.pdf-picture-page canvas { position: absolute; display: block; }
+.pdf-turn-stage .stpageflip-spine,
+.pdf-turn-stage .page-motion[data-spread="true"] > .motion-page::after { display: none; }
 .pdf-container .textLayer ::selection { background: color-mix(in srgb, var(--accent, #2383e2) 35%, transparent); }

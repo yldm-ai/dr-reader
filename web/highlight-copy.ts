@@ -13,6 +13,22 @@ function nodeAt(root: Node, path: number[]): Node | undefined {
   for (const index of path) node = node?.childNodes[index];
   return node;
 }
+/**
+ * Serializing a document keeps its canvases but not their pixels: draws each source canvas into
+ * the copy's canvas at the same position in document order. Chapters have none; the PDF turn stage
+ * (pdf-view.ts) shows its pages as canvases. Same-origin frames, so the copy is not tainted.
+ */
+export function copyCanvases(source: Document, target: Document) {
+  const from = source.querySelectorAll('canvas'), to = target.querySelectorAll('canvas');
+  for (let index = 0; index < Math.min(from.length, to.length); index++) {
+    const canvas = from[index], copy = to[index];
+    if (!canvas.width || !canvas.height) continue;
+    if (copy.width !== canvas.width) copy.width = canvas.width;
+    if (copy.height !== canvas.height) copy.height = canvas.height;
+    try { copy.getContext('2d')?.drawImage(canvas, 0, 0); } catch { /* A lost context leaves the copy blank. */ }
+  }
+}
+
 /** Re-creates the live document's CSS highlights in a serialized copy of it. */
 export function copyHighlights(source: Document, target: Document) {
   const from = source.defaultView?.CSS.highlights;

@@ -1,0 +1,182 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF page turns with the reader's page motion</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+// The built app (dist) on the native mock, reading the three-page PDF fixture that
+// scripts/test-browser.ts serves. Each page motion of the reading settings turns the PDF's pages
+// over a picture of them (pdf-view.ts turnStage), forward and back, on one page and on a spread.
+import { bootstrapFixture } from './frontend-fixtures.ts';
+const output = document.getElementById('result');
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async (predicate, message) => {
+  for (let i = 0; i < 500; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error(`timed out: ${typeof message === 'function' ? message() : message}`);
+};
+
+/** Opens the fixture in a fresh app with the given reading settings; resolves to its document. */
+async function open(reading, annotations = []) {
+  const fixture = bootstrapFixture();
+  fixture.annotations = annotations;
+  fixture.settings.application.animations = true;
+  Object.assign(fixture.settings.reading, { animationDuration: 260, turnDuration: 500 }, reading);
+  const pages = [1, 2, 3].map(n => ({ href: `page-${n}`, title: `第 ${n} 页` }));
+  fixture.books = [{ id: 'pdf-fixture', title: 'Lantern Notes', author: 'Fixture Writer', addedAt: 1, lastRead: 0, progress: 0,
+    format: 'PDF', file: 'book.pdf', pdfIndexed: true, chapters: pages, bookmarks: [], toc: [] }];
+  const html = await (await fetch('../dist/index.html')).text();
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:1200px;height:900px;border:0';
+  const mock = `<script type="module">import { installNativeMock } from '/tests/frontend-fixtures.ts';window.nativeProbe=installNativeMock(${JSON.stringify(fixture)});<\/script>`;
+  frame.srcdoc = html.replace('<head>', `<head><base href="${location.origin}/dist/">${mock}`);
+  document.body.append(frame);
+  await until(() => frame.contentDocument?.querySelector('.book-card[data-book-id="pdf-fixture"]'), 'library');
+  const doc = frame.contentDocument;
+  doc.querySelector('.book-card[data-book-id="pdf-fixture"]').click();
+  await until(() => doc.querySelector('#pdf-view .page[data-page-number="1"] canvas'), 'the first page');
+  await until(() => doc.querySelector('#pdf-view .page')?.dataset.loaded === 'true' &&
+    [...doc.querySelectorAll('#pdf-view .page')].every(page => page.querySelector('.canvasWrapper canvas')), 'drawn pages');
+  return { frame, doc, win: frame.contentWindow };
+}
+
+/** True when a canvas shows ink (the fixture's text) rather than blank paper. */
+function inked(canvas) {
+  if (!canvas.width || !canvas.height) return false;
+  const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  for (let i = 0; i < data.length; i += 16) if (data[i + 3] > 0 && data[i] < 120) return true;
+  return false;
+}
+
+/**
+ * Turns once with a button and watches every frame until the turn lands: the stage lies over the
+ * pages, runs the effect's motion layer, and its page copies carry the pages' pixels.
+ */
+async function turn(app, button, effect, expected) {
+  const { doc, win } = app;
+  const seen = { stage: false, overlay: false, inked: false, box: null };
+  let watching = true;
+  const watch = () => {
+    if (!watching) return;
+    const stage = doc.querySelector('#pdf-view .pdf-turn-stage');
+    if (stage && stage.style.visibility === 'visible') {
+      seen.stage = true;
+      seen.box ??= stage.getBoundingClientRect().toJSON();
+      // Slides, covers and fades move pictures in the stage itself (pdf-strip.ts).
+      if ('strip' in stage.dataset && stage.dataset.mode === effect) {
+        seen.overlay = true;
+        seen.inked ||= [...stage.querySelectorAll(':scope > .pdf-picture canvas')].some(inked);
+      }
+      const overlay = stage.querySelector(`.page-motion.page-motion-${effect}`);
+      if (overlay) {
+        seen.overlay = true;
+        // WebView2 never shows canvas drawing in a sandboxed frame: the stage and its copies are not.
+        for (const copy of overlay.querySelectorAll('.motion-page iframe')) if (copy.hasAttribute('sandbox')) seen.sandboxed = true;
+        if (!seen.inked) for (const copy of overlay.querySelectorAll('.motion-page iframe')) {
+          const canvas = copy.contentDocument?.querySelector('canvas');
+          if (canvas && inked(canvas)) { seen.inked = true; break; }
+        }
+      }
+    }
+    win.requestAnimationFrame(watch);
+  };
+  win.requestAnimationFrame(watch);
+  const page = [...doc.querySelectorAll('#pdf-view .pdfViewer .page')].map(item => item.getBoundingClientRect());
+  doc.getElementById(button).click();
+  await until(() => doc.getElementById('reader-location').textContent.startsWith(expected), () => `${effect}: on ${expected}, at ${doc.getElementById('reader-location').textContent}`);
+  await until(() => doc.querySelector('#pdf-view .pdf-turn-stage')?.style.visibility === 'hidden', `${effect}: the stage leaves`);
+  watching = false;
+  check(seen.stage && seen.overlay, `${effect}: the turn ran its motion over the stage (${JSON.stringify(seen)})`);
+  check(seen.inked, `${effect}: the page copies show the page, not blank paper`);
+  check(!seen.sandboxed && !doc.querySelector('#pdf-view .pdf-turn-stage iframe').hasAttribute('sandbox'),
+    `${effect}: the stage and its copies are not sandboxed, or WebView2 shows their canvases blank`);
+  // The stage lies exactly over the pages it pictures.
+  const left = Math.min(...page.map(rect => rect.left)), right = Math.max(...page.map(rect => rect.right));
+  check(Math.abs(seen.box.left - left) < .5 && Math.abs(seen.box.right - right) < .5 && Math.abs(seen.box.top - page[0].top) < .5,
+    `${effect}: the stage covers the pages (${JSON.stringify(seen.box)} vs ${left}–${right})`);
+  const stage = doc.querySelector('#pdf-view .pdf-turn-stage');
+  check(!stage.querySelector('.page-motion, .pdf-picture') && !stage.querySelector('iframe').contentDocument.body.childElementCount &&
+    !('strip' in stage.dataset), `${effect}: the turn leaves nothing behind`);
+}
+
+try {
+  for (const effect of ['slide', 'cover', 'fade', 'turn', 'turn-hard', 'turn-fold', 'turn-fold-edge']) {
+    const app = await open({ animation: effect, layout: 'single' });
+    await turn(app, 'next-page', effect, '第 2');
+    await turn(app, 'prev-page', effect, '第 1');
+    app.frame.remove();
+  }
+  // A spread turns as a book: its own animation setting, both pages on one stage.
+  for (const effect of ['turn', 'turn-fold']) {
+    const app = await open({ layout: 'double', doubleAnimation: effect });
+    await until(() => app.doc.querySelectorAll('#pdf-view .pdfViewer .spread .page').length === 2, 'a two-page spread');
+    await turn(app, 'next-page', effect, '第 3');
+    await until(() => app.doc.querySelector('#pdf-view .page[data-page-number="3"] .canvasWrapper canvas'), 'page 3 drawn');
+    await turn(app, 'prev-page', effect, '第 1');
+    app.frame.remove();
+  }
+  // A slide taken mid-slide carries on at once from where the pages are, as a chapter's strip does,
+  // instead of waiting for the first one to land.
+  {
+    const app = await open({ animation: 'slide', animationDuration: 900 });
+    const { doc, win } = app;
+    const location = () => doc.getElementById('reader-location').textContent;
+    doc.getElementById('next-page').click();
+    await until(() => location().startsWith('第 2'), 'first slide');
+    await new Promise(resolve => setTimeout(resolve, 150));
+    const stage = doc.querySelector('#pdf-view .pdf-turn-stage');
+    const moving = stage.querySelector(':scope > .pdf-picture').getAnimations();
+    check(moving.length && moving[0].playState === 'running', 'the first slide is still under way');
+    const asked = win.performance.now();
+    doc.getElementById('next-page').click();
+    await until(() => location().startsWith('第 3'), 'second slide');
+    const took = win.performance.now() - asked;
+    check(took < 400, `the second slide started without waiting for the first (${Math.round(took)} ms)`);
+    const pictures = stage.querySelectorAll(':scope > .pdf-picture');
+    check(pictures.length === 3 && [...pictures].every(picture => picture.getAnimations().length), `all three pages move together (${pictures.length})`);
+    // The page turned from keeps moving on from where it was, without a jump back.
+    await until(() => stage.style.visibility === 'hidden' && !stage.querySelector('.pdf-picture'), 'the slides land');
+    check(doc.querySelector('#pdf-view .page[data-page-number="3"]'), 'page 3 is shown');
+    app.frame.remove();
+  }
+  // A highlight on the page turned to travels with it, slid in and curled in, and is on the live page
+  // after landing, though pdf.js drew that page ahead, out of the document (pdf-view.ts repaintShown).
+  for (const effect of ['slide', 'turn']) {
+    const mark = { id: 'mark-bravo', chapter: 1, href: 'page-2', start: 9, end: 14, quote: 'bravo', prefix: 'Page two ',
+      suffix: '\nA second page', note: '', color: '#ffd84d', style: 'highlight' };
+    const app = await open({ animation: effect, animationDuration: 500, turnDuration: 700 }, [mark]);
+    const { doc } = app;
+    let travelled = false, watching = true;
+    const watch = () => {
+      if (!watching) return;
+      const stage = doc.querySelector('#pdf-view .pdf-turn-stage');
+      const docs = [doc, ...[...(stage?.querySelectorAll('iframe') ?? [])].map(frame => frame.contentDocument)];
+      travelled ||= docs.some(item => item?.querySelector('.pdf-turn-stage .pdf-picture .dr-pdf-mark[data-id="mark-bravo"], .pdf-picture .dr-pdf-mark[data-id="mark-bravo"]'));
+      app.win.requestAnimationFrame(watch);
+    };
+    app.win.requestAnimationFrame(watch);
+    doc.getElementById('next-page').click();
+    await until(() => doc.getElementById('reader-location').textContent.startsWith('第 2') &&
+      doc.querySelector('#pdf-view .pdf-turn-stage')?.style.visibility === 'hidden', `${effect}: on page 2`);
+    watching = false;
+    check(travelled, `${effect}: the turning page carries its highlight`);
+    await until(() => {
+      const block = doc.querySelector('#pdf-view .page[data-page-number="2"] .dr-pdf-mark[data-id="mark-bravo"]');
+      return block && block.getBoundingClientRect().width > 10;
+    }, `${effect}: the highlight is on the live page`);
+    app.frame.remove();
+  }
+  // No animation: the page changes at once, without the stage.
+  {
+    const app = await open({ animation: 'none' });
+    app.doc.getElementById('next-page').click();
+    await until(() => app.doc.getElementById('reader-location').textContent.startsWith('第 2'), 'instant turn');
+    check(!app.doc.querySelector('#pdf-view .pdf-turn-stage') || app.doc.querySelector('#pdf-view .pdf-turn-stage').style.visibility === 'hidden', 'no stage without an animation');
+    app.frame.remove();
+  }
+  document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS pdf page motion';
+} catch (error) {
+  document.documentElement.dataset.result = 'fail'; output.textContent = String(error?.stack || error);
+}
+</script>

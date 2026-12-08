@@ -10,6 +10,7 @@ import { AnnotationLayer, pdfUnderlineOffset, underlineOffset } from "./annotati
 import type { NoteMark, PointerLike } from "./annotations.ts";
 import { WheelPaging } from "./wheel-paging.ts";
 import { ReaderMotion } from "./motion.ts";
+import { PdfStrip } from "./pdf-strip.ts";
 import { fontStack } from "./fonts.ts";
 import { readingPalette } from "./reading-palette.ts";
 import { backgroundImage } from "./reading-backgrounds.ts";
@@ -139,6 +140,21 @@ export class Reader {
   /** The TOC section holding the reading position (activeToc); one chapter file may hold several. */
   sectionTitle = "";
   motion = new ReaderMotion();
+  /**
+   * PDF page turns (pdf-view.ts turnStage). Their own instance: the chapters' one keeps ready
+   * copies of the chapter frame, and a PDF stage is redrawn for every page.
+   */
+  pdfMotion = new ReaderMotion();
+  /** PDF slides, covers and fades (pdf-view.ts stripTurn). */
+  pdfStrip = new PdfStrip();
+  /** What page turns of the book open now run on, as far as wheel turns pace themselves by it. */
+  get turnMotion(): Pick<ReaderMotion, "setSpeed" | "finished"> {
+    if (!this.isPdf()) return this.motion;
+    return {
+      setSpeed: (speed: number) => { this.pdfMotion.setSpeed(speed); this.pdfStrip.setSpeed(speed); },
+      finished: async () => { await Promise.all([this.pdfMotion.finished(), this.pdfStrip.finished()]); },
+    };
+  }
   colorPicker: ColorPicker;
   chat: AgentChat;
   observer: ResizeObserver;
@@ -566,6 +582,7 @@ export class Reader {
     await this.flush();
     this.book = book;
     this.motion.setAllowed(settings.application?.animations ?? true);
+    this.pdfMotion?.setAllowed(settings.application?.animations ?? true);
     this.chapter = 0;
     this.ratio = 0;
     const title = $("reader-book-title");
@@ -1326,6 +1343,7 @@ export class Reader {
     this.hideSelection();
     this.settings = settings.reading || (settings as ReadingSettings);
     this.motion.setAllowed(this.appSettings.animations);
+    this.pdfMotion?.setAllowed(this.appSettings.animations);
     this.syncChrome();
     this.renderHighlightPalette();
     // PDF underlines are blocks in the page's marks layer; their distance below the glyphs is CSS.
@@ -1886,7 +1904,7 @@ export class Reader {
   cornerAt(event: MouseEvent): Corner {
     const frame = $<HTMLIFrameElement>("book-frame");
     const y = event.clientY + (event.view === frame.contentWindow ? frame.getBoundingClientRect().top : 0);
-    const page = $("page-surface").getBoundingClientRect();
+    const page = $(this.isPdf() ? "pdf-view" : "page-surface").getBoundingClientRect();
     return pageCorner(y - page.top, page.height);
   }
 
@@ -1903,10 +1921,11 @@ export class Reader {
       // Even an unusually fast wheel must not build an unbounded animation backlog.
       if (backlog.count >= 8) return this.turnQueue;
       backlog.count++;
-      this.motion?.setSpeed(Math.min(10, 1 + (backlog.count - 1) * .6));
+      this.turnMotion?.setSpeed(Math.min(10, 1 + (backlog.count - 1) * .6));
     }
-    // PDF pages switch without the frame reload that flashes the cursor.
-    const holdCursor = mode === "paged" && !this.isPdf();
+    // PDF pages switch without the frame reload that flashes the cursor, unless they turn with an
+    // animation: its page copies are frames too (pdf-view.ts turnStage).
+    const holdCursor = mode === "paged" && (!this.isPdf() || this.pdfMotion?.enabled(this.pageEffect()));
     if (holdCursor && this.turnCursorHolds++ === 0)
       call("cursor.hold", { cursor: "current" }).catch(() => { /* The browser test host has no window. */ });
     this.turnQueue = this.turnQueue.then(async () => {
@@ -1916,18 +1935,18 @@ export class Reader {
         await this.turnPage(direction, corner, requestedAt);
         // Resident turns resolve as soon as they start. Wheel notches must wait for the
         // visible turn to finish so every queued page gets its own animation.
-        if (wheel) await this.motion?.finished();
+        if (wheel) await this.turnMotion?.finished();
       } finally {
         if (backlog) {
           backlog.count--;
           if (this.wheelBacklog === backlog)
-            this.motion?.setSpeed(Math.min(10, 1 + Math.max(0, backlog.count - 1) * .6));
+            this.turnMotion?.setSpeed(Math.min(10, 1 + Math.max(0, backlog.count - 1) * .6));
         }
       }
     }).catch((error) => toast(errorMessage(error), "error"));
     // A turn hides the live page under the pointer until it lands; the native window keeps the
     // cursor already shown meanwhile, and gives it back once the last queued turn has landed.
-    if (holdCursor) void this.turnQueue.then(() => this.motion?.finished()).finally(() => {
+    if (holdCursor) void this.turnQueue.then(() => this.turnMotion?.finished()).finally(() => {
       if (--this.turnCursorHolds === 0)
         call("cursor.hold", { cursor: "" }).catch(() => { /* The browser test host has no window. */ });
     });
@@ -1936,7 +1955,24 @@ export class Reader {
 
   async turnPage(direction: number, corner: Corner = "top", requestedAt?: number): Promise<void> {
     if (this.isPdf()) {
-      if (this.pdf?.open && !this.loading) { this.hideSelection(); this.pdf.turn(direction); }
+      const pdf = this.pdf;
+      if (!pdf?.open || this.loading) return;
+      this.hideSelection();
+      const layout = this.pdfLayout(), effect = this.pageEffect(layout.double);
+      const animated = layout.mode === "paged" && this.pdfMotion.enabled(effect);
+      // Slides, covers and fades move pictures of the pages in this document, and a turn taken
+      // mid-turn carries on from where they are, like a chapter's resident strip (pdf-strip.ts).
+      if (animated && (effect === "slide" || effect === "cover" || effect === "fade")) {
+        if (await pdf.stripTurn(this.pdfStrip, effect, direction, this.settings.animationDuration)) return;
+      }
+      this.pdfStrip.reset();
+      // Curls and folds run the chapters' page motion over a picture of the pages (turnStage).
+      const stage = animated && effect.startsWith("turn") ? await pdf.turnStage(direction) : null;
+      if (!stage) { pdf.turn(direction); return; }
+      const duration = this.motionDuration(layout.double, stage.sheetWidth);
+      try {
+        await this.pdfMotion.change(stage.element, effect, duration, direction, stage.update, true, corner, stage.spread, requestedAt);
+      } finally { pdf.endTurn(); }
       return;
     }
     if (!this.doc || this.loading) return;
@@ -1981,20 +2017,22 @@ export class Reader {
   }
 
   /** Spreads only turn like a book, so they keep their own animation setting. */
-  pageEffect() {
-    return (this.isDouble() ? this.settings.doubleAnimation : this.settings.animation) || "none";
+  pageEffect(double = this.isPdf() ? this.pdfLayout().double : this.isDouble()) {
+    return (double ? this.settings.doubleAnimation : this.settings.animation) || "none";
   }
 
-  /** Page curls use their own, longer duration; slides and fades keep the short one. */
-  motionDuration() {
-    if (!this.pageEffect().startsWith("turn")) return this.settings.animationDuration;
+  /**
+   * Page curls use their own, longer duration; slides and fades keep the short one. A PDF passes
+   * its spread and the width of its page (`sheet`), which is the page itself, not the frame.
+   */
+  motionDuration(double = this.isDouble(), sheet = $<HTMLIFrameElement>("book-frame")?.clientWidth ?? 0) {
+    if (!this.pageEffect(double).startsWith("turn")) return this.settings.animationDuration;
     const duration = this.settings.turnDuration ?? 800;
-    if (this.isDouble()) return duration;
+    if (double) return duration;
     // The setting is the time for a sheet as wide as the reading width (a spread's page). A
     // single page often fills the window and is about twice that wide: in the same time its
     // corner swept twice as far and the turn looked hurried. A wider sheet swings more slowly,
     // roughly with the square root of its width, like a pendulum's period with its length.
-    const sheet = $<HTMLIFrameElement>("book-frame")?.clientWidth ?? 0;
     const ratio = sheet / Math.max(1, this.settings.width);
     return Math.round(duration * Math.min(2, Math.max(1, Math.sqrt(ratio))));
   }
@@ -2683,6 +2721,8 @@ export class Reader {
     await this.flush();
     ++this.generation;
     this.motion.cancel();
+    this.pdfMotion?.cancel();
+    this.pdfStrip?.reset();
     clearTimeout(this.tapTimer);
     clearTimeout(this.peekTimer);
     this.footerDragging = false;

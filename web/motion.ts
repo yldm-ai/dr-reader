@@ -1,4 +1,4 @@
-import { copyHighlights } from './highlight-copy.ts';
+import { copyCanvases, copyHighlights } from './highlight-copy.ts';
 import { PAGE_EASING, PageStrip } from './page-strip.ts';
 import { MotionTiming } from './motion-performance.ts';
 import { planFold } from './fold-planner.ts';
@@ -667,7 +667,11 @@ export class ReaderMotion {
     const x = doc.defaultView!.scrollX, y = doc.defaultView!.scrollY;
     const pane = document.createElement('div'); pane.className = 'motion-page'; pane.style.visibility = 'hidden';
     const frame = document.createElement('iframe');
-    frame.setAttribute('sandbox', 'allow-same-origin');
+    // Sandboxed as the page it copies: a chapter's copies run no scripts, as the chapter does not. The
+    // PDF turn stage (pdf-view.ts) is not sandboxed: WebView2 never shows what is drawn into a canvas
+    // in a sandboxed frame, so its copies would turn blank sheets.
+    const sandbox = source.getAttribute('sandbox');
+    if (sandbox !== null) frame.setAttribute('sandbox', sandbox);
     frame.setAttribute('aria-hidden', 'true'); frame.tabIndex = -1;
     pane.append(frame);
     return new Promise((resolve, reject) => {
@@ -697,6 +701,7 @@ export class ReaderMotion {
           if (signal.aborted) return abort();
           target.defaultView!.scrollTo(x, y);
           copyHighlights(doc, target);
+          copyCanvases(doc, target);
           requestAnimationFrame(() => finish());
         } catch { finish(new DOMException('Page snapshot failed', 'SnapshotError')); }
       };

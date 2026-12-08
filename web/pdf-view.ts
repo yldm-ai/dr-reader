@@ -26,8 +26,41 @@ import { pageAnchors, paintPage, pageOf } from './pdf-marks.ts';
 import type { PageAnchor, PageMarks } from './pdf-marks.ts';
 import { paint } from './highlight-colors.ts';
 import type { Annotation, Book } from './types.ts';
+import type { PdfStrip, PdfStripMode } from './pdf-strip.ts';
 
 export interface PdfLayout { mode: 'scroll' | 'paged'; double: boolean }
+
+/**
+ * A page turn's stage: where the reader's page motion (motion.ts) runs, as it does over a chapter's
+ * frame. `frame` holds a picture of the page or spread on show (its canvases, marks and note tips);
+ * `update` turns the live view and redraws the picture as the destination once it is rendered.
+ */
+export interface PdfTurnStage { element: HTMLElement; spread: boolean; sheetWidth: number; update: () => Promise<void> }
+
+/** A box in client coordinates. */
+type Box = { left: number; top: number; width: number; height: number };
+
+/** pdf.js's page view, as far as the turn stage reads it. */
+type PageView = { id: number; div: HTMLElement; renderingState: number };
+
+/** pdf.js RenderingStates.FINISHED. */
+const RENDERED = 3;
+
+/**
+ * The stage document: the pages' pictures and the marks layer as pdf-marks.ts and styles.css draw it
+ * on the live page (kept in step with `.pdf-container .dr-pdf-*` there).
+ */
+const STAGE_DOCUMENT = `<!doctype html><html><head><style>
+html,body{margin:0;height:100%;overflow:hidden;background:transparent}
+.pdf-picture{position:absolute;inset:0}
+.pdf-picture-page{position:absolute;overflow:hidden;background:#fff;isolation:isolate}
+.pdf-picture-page canvas{position:absolute;display:block}
+.dr-pdf-marks{position:absolute;inset:0;z-index:0;pointer-events:none;mix-blend-mode:multiply}
+.dr-pdf-mark{position:absolute;border-radius:1px}
+.dr-pdf-underline{height:2px;margin-top:var(--pdf-underline-gap,1px);border-radius:0}
+.dr-pdf-note-tip{position:absolute;width:14px;height:14px;margin:-9px 0 0 -3px;font:normal 400 14px/14px "Segoe Fluent Icons","Segoe MDL2 Assets";text-align:center}
+.dr-pdf-note-tip-svg{background:currentColor;mask:var(--tip-mask) center/contain no-repeat}
+</style></head><body></body></html>`;
 /** A passage with a note under the pointer, as the reader's note preview takes it. */
 export interface PdfNote { id: string; range: Range; note: string; ink: string }
 
@@ -51,6 +84,11 @@ export class PdfView {
   private marks = new Map<number, PageMarks>();
   /** An annotation to bring into view once its page's text layer is ready (reveal). */
   private revealing = '';
+  /** The page-turn stage over the pages (see turnStage), made with the first animated turn. */
+  private stage: { element: HTMLDivElement; frame: HTMLIFrameElement; doc: Promise<Document> } | null = null;
+  private markFrame = 0;
+  /** Where the pages a strip turn moves started (see stripTurn). */
+  private stripBox: Box | null = null;
 
   constructor(container: HTMLDivElement) {
     this.container = container;
@@ -107,7 +145,7 @@ export class PdfView {
     this.viewer = viewer;
     this.bus = bus;
     this.find = find;
-    bus.on('pagechanging', () => this.schedulePosition());
+    bus.on('pagechanging', () => { this.schedulePosition(); this.scheduleShownMarks(); });
     // Marks follow the text layer: drawn when it is built, and again when a re-render (zoom,
     // layout) has cleared the page's other layers.
     const repaint = ({ pageNumber }: { pageNumber: number }) => this.repaint(pageNumber - 1);
@@ -130,6 +168,8 @@ export class PdfView {
 
   close(): void {
     cancelAnimationFrame(this.reportFrame);
+    cancelAnimationFrame(this.markFrame);
+    this.hideStage();
     this.viewer?.setDocument(null as unknown as PDFDocumentProxy);
     this.viewer = null;
     this.find = null;
@@ -292,6 +332,191 @@ export class PdfView {
       return this.container.scrollTop !== before;
     }
     return direction > 0 ? viewer.nextPage() : viewer.previousPage();
+  }
+
+  /**
+   * The page or spread on show and the box it fills (client coordinates), when a turn that way can
+   * be animated: whole pages, something that way, and the pages on show drawn.
+   */
+  private turnFrom(direction: number): { views: PageView[]; box: Box; sheetWidth: number } | null {
+    const viewer = this.viewer;
+    if (!viewer?.pagesCount || this.layout.mode !== 'paged') return null;
+    const views = this.shownViews();
+    if (!views.length || views.some(view => view.renderingState !== RENDERED)) return null;
+    const ids = views.map(view => view.id);
+    if (direction > 0 ? Math.max(...ids) >= viewer.pagesCount : Math.min(...ids) <= 1) return null;
+    const rects = views.map(view => view.div.getBoundingClientRect());
+    const left = Math.min(...rects.map(rect => rect.left)), top = Math.min(...rects.map(rect => rect.top));
+    const box = { left, top, width: Math.max(...rects.map(rect => rect.right)) - left, height: Math.max(...rects.map(rect => rect.bottom)) - top };
+    return box.width < 1 || box.height < 1 ? null : { views, box, sheetWidth: rects[0].width };
+  }
+
+  /**
+   * Turns the live view one page or spread and waits (a while at most) until pdf.js has drawn it; it
+   * has usually drawn the page ahead already. False when there was nothing that way.
+   */
+  private async advance(viewer: PDFViewer, direction: number): Promise<boolean> {
+    if (this.viewer !== viewer || !(direction > 0 ? viewer.nextPage() : viewer.previousPage())) return false;
+    await this.whenRendered(viewer, this.shownViews(), 1500);
+    if (this.viewer !== viewer) return false;
+    // Drawn ahead out of the document, its marks measured nothing (repaintShown).
+    this.repaintShown();
+    return true;
+  }
+
+  /**
+   * Sets up a page turn run by the reader's page motion (motion.ts): the stage covers the page or
+   * spread on show with a picture of it in its frame, which the motion copies as it would a chapter
+   * frame, and `update` turns the live view and pictures the destination there. Null when there is
+   * nothing to animate (see turnFrom); the caller then turns at once. endTurn takes the stage away.
+   */
+  async turnStage(direction: number): Promise<PdfTurnStage | null> {
+    const viewer = this.viewer, from = this.turnFrom(direction), host = this.container.parentElement;
+    if (!viewer || !from || !host) return null;
+    const stage = this.ensureStage(host);
+    const doc = await stage.doc;
+    if (this.viewer !== viewer) return null;
+    const { box } = from;
+    this.placeStage(stage.element, host, box);
+    const paint = () => doc.body.replaceChildren(this.picture(doc, this.shownViews(), box, 'pdf-picture'));
+    paint();
+    stage.element.style.visibility = 'visible';
+    const update = async () => { if (await this.advance(viewer, direction)) paint(); };
+    return { element: stage.element, spread: this.layout.double && from.views.length === 2, sheetWidth: from.sheetWidth, update };
+  }
+
+  /**
+   * Slides, covers or fades the pages with `strip` (pdf-strip.ts), on pictures in this document: the
+   * turn starts at once, and a turn taken mid-turn carries on from where the pages are. False when
+   * there is nothing to animate (see turnFrom); the caller then turns at once.
+   */
+  async stripTurn(strip: PdfStrip, mode: PdfStripMode, direction: number, duration: number): Promise<boolean> {
+    const viewer = this.viewer, host = this.container.parentElement;
+    if (!viewer?.pagesCount || !host || this.layout.mode !== 'paged') return false;
+    // Pages already moving keep the box they started in.
+    const box = strip.active && this.stripBox ? this.stripBox : this.turnFrom(direction)?.box;
+    if (!box) return false;
+    const stage = this.ensureStage(host);
+    if (!strip.active) {
+      this.placeStage(stage.element, host, box);
+      stage.element.dataset.strip = '';
+      stage.element.style.visibility = 'visible';
+    }
+    this.stripBox = box;
+    const picture = () => this.picture(document, this.shownViews(), box, 'motion-page pdf-picture');
+    await strip.turn(stage.element, mode, direction, duration, picture,
+      async () => await this.advance(viewer, direction) ? picture() : null,
+      () => { this.stripBox = null; this.hideStage(); });
+    return true;
+  }
+
+  /** Takes the turn stage away, showing the live pages again. */
+  endTurn(): void { this.hideStage(); }
+
+  private ensureStage(host: HTMLElement): NonNullable<PdfView['stage']> {
+    if (this.stage?.element.parentElement === host) return this.stage;
+    this.stage?.element.remove();
+    const element = document.createElement('div');
+    element.className = 'pdf-turn-stage';
+    element.setAttribute('aria-hidden', 'true');
+    element.style.visibility = 'hidden';
+    const frame = document.createElement('iframe');
+    // ReaderMotion turns the page shown by the #book-frame in the element it is given (motion.ts
+    // change). The chapter frame comes first in the document, so getElementById still finds it.
+    frame.id = 'book-frame';
+    // Not sandboxed: WebView2 never presents what is drawn into a canvas in a sandboxed frame (the
+    // pictures stayed blank sheets). The stage only ever holds what picture() builds: page pixels
+    // and this view's own marks layer, no scripts and nothing from the PDF's text.
+    frame.tabIndex = -1;
+    element.append(frame);
+    host.append(element);
+    const doc = new Promise<Document>(resolve => { frame.onload = () => resolve(frame.contentDocument!); });
+    frame.srcdoc = STAGE_DOCUMENT;
+    this.stage = { element, frame, doc };
+    return this.stage;
+  }
+
+  /** Lays the stage exactly over `box`, in the coordinates of `host`. */
+  private placeStage(element: HTMLElement, host: HTMLElement, box: Box): void {
+    const origin = host.getBoundingClientRect();
+    Object.assign(element.style, { left: `${box.left - origin.left}px`, top: `${box.top - origin.top}px`,
+      width: `${box.width}px`, height: `${box.height}px` });
+  }
+
+  private hideStage(): void {
+    if (!this.stage) return;
+    this.stage.element.style.visibility = 'hidden';
+    delete this.stage.element.dataset.strip;
+    delete this.stage.element.dataset.mode;
+    // The pictures hold page-sized bitmaps.
+    for (const picture of this.stage.element.querySelectorAll(':scope > .pdf-picture')) picture.remove();
+    this.stage.frame.contentDocument?.body?.replaceChildren();
+  }
+
+  /**
+   * A picture of the pages, made in `doc`, as large as `box` (client coordinates of the page or
+   * spread the turn started from) with each page at its place in it: every canvas pdf.js drew, and
+   * the marks layer over it.
+   */
+  private picture(doc: Document, views: PageView[], box: Box, className: string): HTMLElement {
+    const gap = getComputedStyle(document.documentElement).getPropertyValue('--pdf-underline-gap').trim();
+    if (gap && doc !== document) doc.documentElement.style.setProperty('--pdf-underline-gap', gap);
+    const picture = doc.createElement('div');
+    picture.className = className;
+    for (const view of views) {
+      const rect = view.div.getBoundingClientRect();
+      const page = doc.createElement('div');
+      page.className = 'pdf-picture-page';
+      page.style.cssText = `left:${rect.left - box.left}px;top:${rect.top - box.top}px;width:${rect.width}px;height:${rect.height}px`;
+      for (const canvas of view.div.querySelectorAll<HTMLCanvasElement>('.canvasWrapper canvas')) {
+        const at = canvas.getBoundingClientRect();
+        // A canvas pdf.js keeps hidden while it draws a replacement has no box.
+        if (!canvas.width || !canvas.height || !at.width || !at.height) continue;
+        const copy = doc.createElement('canvas');
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        copy.style.cssText = `left:${at.left - rect.left}px;top:${at.top - rect.top}px;width:${at.width}px;height:${at.height}px`;
+        try { copy.getContext('2d')?.drawImage(canvas, 0, 0); } catch { /* A lost context leaves the sheet white. */ }
+        page.append(copy);
+      }
+      const marks = view.div.querySelector(':scope > .dr-pdf-marks');
+      if (marks) page.append(doc.importNode(marks, true));
+      picture.append(page);
+    }
+    return picture;
+  }
+
+  /** Waits (at most `timeout` ms) until the views are drawn, with their text layers if they carry marks. */
+  private async whenRendered(viewer: PDFViewer, views: PageView[], timeout: number): Promise<void> {
+    const end = performance.now() + timeout;
+    const done = () => views.every(view => view.renderingState === RENDERED &&
+      (!this.annotations.some(item => item.chapter === view.id - 1) || view.div.querySelector('.textLayer .endOfContent')));
+    while (!done() && performance.now() < end && this.viewer === viewer)
+      await new Promise(resolve => setTimeout(resolve, 16));
+  }
+
+  /** pdf.js's views of the page or spread in the viewer now, in reading order. */
+  private shownViews(): PageView[] {
+    const viewer = this.viewer;
+    if (!viewer) return [];
+    return [...this.container.querySelectorAll<HTMLElement>('.pdfViewer .page')]
+      .map(div => viewer.getPageView(Number(div.dataset.pageNumber) - 1) as PageView | undefined)
+      .filter((view): view is PageView => Boolean(view?.div?.isConnected));
+  }
+
+  private scheduleShownMarks(): void {
+    if (this.layout.mode !== 'paged') return;
+    cancelAnimationFrame(this.markFrame);
+    this.markFrame = requestAnimationFrame(() => this.repaintShown());
+  }
+
+  /**
+   * Turning pages, pdf.js draws the page ahead while it is out of the document, where its marks
+   * measure nothing (paintPage); they are drawn again once the page is shown.
+   */
+  private repaintShown(): void {
+    for (const view of this.shownViews())
+      if (this.annotations.some(item => item.chapter === view.id - 1)) this.repaint(view.id - 1);
   }
 
   /** Highlights every match of `query` and shows the first one on or after `page`. */

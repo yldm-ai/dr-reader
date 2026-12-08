@@ -108,6 +108,8 @@ try {
     const [line] = marks.lineBoxes(range, holder.getBoundingClientRect());
     check(raw.bottom > box.bottom + 1, `the fixture font's text rect overhangs the span (${raw.bottom} vs ${box.bottom})`);
     check(Math.abs(line.top - 30) < .5 && Math.abs(line.bottom - 50) < .5, `the line box keeps to the span: ${JSON.stringify(line)}`);
+    // Ideographs end a little below the baseline, well above the font box's bottom: the underline goes there.
+    check(line.ink > 30 + .7 * 20 && line.ink < 50 - .5, `the glyphs' bottom is inside the span: ${JSON.stringify(line)}`);
     holder.remove();
   }
   const pdf = await openPdf(book);
@@ -165,12 +167,11 @@ try {
   check(hit?.classList.contains('dr-pdf-hit') && !hit.style.background, 'a note without a mark has invisible blocks for hover');
   await until(() => document.querySelector('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]'), 'underline on page 2');
   check(document.querySelectorAll('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]').length === 2, 'an underline per line');
-  // Underlines sit at the text spans' bottoms (the PDF font's descent), not the fallback font's
-  // taller content box, which for CJK fonts reaches into the next line.
+  // Underlines sit within the text spans' lower part, under the glyphs, never below the span.
   const spans2 = [...document.querySelectorAll('.page[data-page-number="2"] .textLayer span')].map(span => span.getBoundingClientRect());
   for (const line of document.querySelectorAll('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]')) {
     const top = line.getBoundingClientRect().top;
-    check(spans2.some(span => top >= span.bottom - 1 && top <= span.bottom + 3), `underline at ${top} sits under a span: ${spans2.map(span => span.bottom).join(',')}`);
+    check(spans2.some(span => top >= span.top + .6 * span.height && top <= span.bottom + 2), `underline at ${top} sits under a span's glyphs: ${spans2.map(span => `${span.top}-${span.bottom}`).join(',')}`);
   }
   // Zoom re-renders the pages: marks come back, still over their words.
   document.querySelector('.pdf-view').style.width = '700px';

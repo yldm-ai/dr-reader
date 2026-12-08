@@ -24,7 +24,7 @@ export interface PageTextIndex { entries: PageTextEntry[]; text: string }
 /** One page's part of a selection: a passage can run over a page break, or across a spread. */
 export interface PageAnchor { page: number; anchor: Required<TextAnchor> }
 /** A box in page coordinates, as fractions of the page's width and height. */
-export interface Box { left: number; top: number; right: number; bottom: number }
+export interface Box { left: number; top: number; right: number; bottom: number; ink?: number }
 
 const QUOTE_LIMIT = 16000, CONTEXT = 32;
 
@@ -143,7 +143,9 @@ export function lineBoxes(range: Range, frame: DOMRect): Box[] {
     // into the next line), while pdf.js sizes each span to 1em from the PDF font's ascent: baseline
     // minus ascent to baseline plus descent (TextLayer #appendText, `.textLayer { line-height: 1 }`).
     // The span's box is therefore the glyphs' real band; clamp the rect to it vertically.
-    const span = node.parentElement?.getBoundingClientRect();
+    const element = node.parentElement;
+    const span = element?.getBoundingClientRect();
+    const below = element && span && span.height >= .5 ? inkBottom(element, part.toString()) : null;
     for (const rect of part.getClientRects()) {
       if (rect.width < .5 || rect.height < .5) continue;
       let top = rect.top, bottom = rect.bottom;
@@ -151,10 +153,43 @@ export function lineBoxes(range: Range, frame: DOMRect): Box[] {
         const clampedTop = Math.max(top, span.top), clampedBottom = Math.min(bottom, span.bottom);
         if (clampedBottom - clampedTop >= .5) { top = clampedTop; bottom = clampedBottom; }
       }
-      rects.push({ left: rect.left - frame.left, top: top - frame.top, right: rect.right - frame.left, bottom: bottom - frame.top });
+      const ink = below === null ? bottom : Math.min(bottom, top + below * (bottom - top));
+      rects.push({ left: rect.left - frame.left, top: top - frame.top, right: rect.right - frame.left, bottom: bottom - frame.top, ink: ink - frame.top });
     }
   }
   return mergeLines(rects);
+}
+
+let measurer: CanvasRenderingContext2D | null = null;
+const inkCache = new Map<string, number>();
+
+/**
+ * Where a span's glyphs end, as a fraction of the span's height from its top. pdf.js puts the
+ * baseline at ascent / (ascent + descent) of the span's font family's font box, measured on a
+ * canvas (TextLayer #getAscent); the glyphs then reach the text's ink descent below it. Both are
+ * measured the same way here, so an underline can sit just under the characters instead of at the
+ * font box's bottom (which for CJK fonts leaves a visible gap). Null when the canvas cannot say.
+ */
+function inkBottom(span: HTMLElement, text: string): number | null {
+  const style = getComputedStyle(span);
+  const lang = span.closest<HTMLElement>('[lang]')?.lang ?? '';
+  const key = `${style.fontFamily}\u0000${style.fontStyle}\u0000${style.fontWeight}\u0000${lang}\u0000${text}`;
+  const cached = inkCache.get(key);
+  if (cached !== undefined) return Number.isNaN(cached) ? null : cached;
+  measurer ??= document.createElement('canvas').getContext('2d');
+  let result = NaN;
+  if (measurer) {
+    const size = 100;
+    (measurer as CanvasRenderingContext2D & { lang?: string }).lang = lang || 'inherit';
+    measurer.font = `${style.fontStyle} ${style.fontWeight} ${size}px ${style.fontFamily}`;
+    const font = measurer.measureText('');
+    const ascent = font.fontBoundingBoxAscent, descent = Math.abs(font.fontBoundingBoxDescent);
+    const ink = measurer.measureText(text.trim() || text).actualBoundingBoxDescent;
+    if (ascent > 0 && Number.isFinite(ink)) result = Math.min(1, Math.max(0, (ascent + Math.max(0, ink)) / (ascent + descent)));
+  }
+  if (inkCache.size > 2000) inkCache.clear();
+  inkCache.set(key, result);
+  return Number.isNaN(result) ? null : result;
 }
 
 export function mergeLines(rects: Box[]): Box[] {
@@ -169,6 +204,7 @@ export function mergeLines(rects: Box[]): Box[] {
     if (!line) { lines.push({ ...rect }); continue; }
     line.left = Math.min(line.left, rect.left); line.right = Math.max(line.right, rect.right);
     line.top = Math.min(line.top, rect.top); line.bottom = Math.max(line.bottom, rect.bottom);
+    if (rect.ink !== undefined) line.ink = Math.max(line.ink ?? rect.ink, rect.ink);
   }
   return lines;
 }
@@ -230,7 +266,8 @@ export function paintPage(page: HTMLElement, annotations: readonly Annotation[])
       block.style.left = percent(box.left, frame.width);
       block.style.width = percent(box.right - box.left, frame.width);
       if (annotation.style === 'underline') {
-        block.style.top = percent(box.bottom, frame.height);
+        // Just under the glyphs (the stylesheet's margin leaves about 1px), not at the font box's bottom.
+        block.style.top = percent(box.ink ?? box.bottom, frame.height);
         block.style.background = colors.ink;
       } else {
         block.style.top = percent(box.top, frame.height);

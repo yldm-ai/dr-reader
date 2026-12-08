@@ -7,9 +7,14 @@ import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer, ScrollMode, SpreadMode } from 'pdfjs-dist/web/pdf_viewer.mjs';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import { openPdf, pageText } from './pdf-document.ts';
-import type { Book } from './types.ts';
+import { pageAnchors, paintPage, pageOf } from './pdf-marks.ts';
+import type { PageAnchor, PageMarks } from './pdf-marks.ts';
+import { paint } from './highlight-colors.ts';
+import type { Annotation, Book } from './types.ts';
 
 export interface PdfLayout { mode: 'scroll' | 'paged'; double: boolean }
+/** A passage with a note under the pointer, as the reader's note preview takes it. */
+export interface PdfNote { id: string; range: Range; note: string; ink: string }
 
 export class PdfView {
   readonly container: HTMLDivElement;
@@ -25,6 +30,12 @@ export class PdfView {
   onPosition?: (page: number, ratio: number) => void;
   /** Text was selected with the mouse or keyboard inside a page's text layer. */
   onSelection?: (range: Range) => void;
+  /** A click on a marked passage (not a text selection), or on a note's tip. */
+  onMarkClick?: (id: string, tip: boolean) => void;
+  private annotations: Annotation[] = [];
+  private marks = new Map<number, PageMarks>();
+  /** An annotation to bring into view once its page's text layer is ready (reveal). */
+  private revealing = '';
 
   constructor(container: HTMLDivElement) {
     this.container = container;
@@ -42,6 +53,20 @@ export class PdfView {
     });
     container.addEventListener('mouseup', selected);
     container.addEventListener('keyup', event => { if (event.shiftKey) selected(); });
+    // A note tip is a button, not the start of a text selection.
+    container.addEventListener('pointerdown', event => {
+      if (this.tipAt(event.clientX, event.clientY)) event.preventDefault();
+    });
+    container.addEventListener('pointermove', event => {
+      container.toggleAttribute('data-over-tip', Boolean(!event.buttons && this.tipAt(event.clientX, event.clientY)));
+    }, { passive: true });
+    container.addEventListener('click', event => {
+      const selection = document.getSelection();
+      if (selection && !selection.isCollapsed && container.contains(selection.anchorNode)) return;
+      const tip = this.tipAt(event.clientX, event.clientY);
+      const id = tip || this.markAt(event.clientX, event.clientY);
+      if (id) this.onMarkClick?.(id, Boolean(tip));
+    });
   }
 
   get pages(): number { return this.pdf?.numPages ?? 0; }
@@ -65,6 +90,11 @@ export class PdfView {
     this.bus = bus;
     this.find = find;
     bus.on('pagechanging', () => this.schedulePosition());
+    // Marks follow the text layer: drawn when it is built, and again when a re-render (zoom,
+    // layout) has cleared the page's other layers.
+    const repaint = ({ pageNumber }: { pageNumber: number }) => this.repaint(pageNumber - 1);
+    bus.on('textlayerrendered', repaint);
+    bus.on('pagerendered', repaint);
     const ready = new Promise<void>(resolve => bus.on('pagesinit', () => resolve(), { once: true }));
     viewer.setDocument(pdf);
     links.setDocument(pdf, null);
@@ -83,8 +113,92 @@ export class PdfView {
     void this.pdf?.loadingTask.destroy();
     this.pdf = null;
     this.texts.clear();
+    this.marks.clear();
+    this.annotations = [];
+    this.revealing = '';
     this.container.querySelector('.pdfViewer')?.replaceChildren();
   }
+
+  /** The book's annotations; each rendered page redraws its own. */
+  setAnnotations(annotations: readonly Annotation[]): void {
+    this.annotations = annotations.filter(item => /^page-\d+$/.test(item.href));
+    const viewer = this.viewer;
+    if (!viewer?.pagesCount) return;
+    const pages = new Set([...this.marks.keys(), ...this.annotations.map(item => item.chapter)]);
+    for (const page of pages) this.repaint(page);
+  }
+
+  private repaint(page: number): void {
+    const div = this.viewer?.getPageView(page)?.div as HTMLElement | undefined;
+    if (!div?.querySelector('.textLayer')?.childElementCount) { this.marks.delete(page); return; }
+    const marks = paintPage(div, this.annotations.filter(item => item.chapter === page));
+    if (marks) this.marks.set(page, marks);
+    else this.marks.delete(page);
+    if (this.revealing && marks?.ranges.has(this.revealing)) this.scrollToMark(this.revealing);
+  }
+
+  /** The selection split into anchored page parts (empty outside any page's text). */
+  anchors(range: Range): PageAnchor[] { return pageAnchors(this.container, range); }
+
+  /** The page an existing annotation is drawn on and its live range, if that page is rendered. */
+  rangeOf(id: string): Range | null {
+    for (const marks of this.marks.values()) {
+      const range = marks.ranges.get(id);
+      if (range) return range;
+    }
+    return null;
+  }
+
+  /** The marked passage under a point: on its blocks, or on the line an underline runs under. */
+  markAt(x: number, y: number): string {
+    return this.blockAt(x, y, '.dr-pdf-mark', 0);
+  }
+
+  /** The note whose tip is under a point (a few pixels of slack: the icon is small). */
+  tipAt(x: number, y: number): string {
+    return this.blockAt(x, y, '.dr-pdf-note-tip', 3);
+  }
+
+  private blockAt(x: number, y: number, selector: string, slack: number): string {
+    let found = '';
+    for (const { layer } of this.marks.values())
+      for (const block of layer.querySelectorAll<HTMLElement>(selector)) {
+        const rect = block.getBoundingClientRect();
+        // Underlines are thin: their passage is the line above them, as far as a click goes.
+        const top = block.classList.contains('dr-pdf-underline') ? rect.top - 18 : rect.top;
+        if (x >= rect.left - slack && x <= rect.right + slack && y >= top - slack && y <= rect.bottom + slack) found = block.dataset.id!;
+      }
+    return found;
+  }
+
+  /** The note under the pointer (on its tip or its passage), for the reader's note preview. */
+  noteAt(event: Pick<MouseEvent, 'clientX' | 'clientY'>): PdfNote | null {
+    const id = this.tipAt(event.clientX, event.clientY) || this.markAt(event.clientX, event.clientY);
+    const annotation = id ? this.annotations.find(item => item.id === id) : undefined;
+    const range = id ? this.rangeOf(id) : null;
+    if (!annotation?.note || !range) return null;
+    return { id, range, note: annotation.note, ink: paint(annotation.color, '#ffffff', false).ink };
+  }
+
+  /** Shows an annotation's page and, once its text is laid out, brings the passage into view. */
+  reveal(annotation: Annotation): void {
+    this.revealing = annotation.id;
+    this.goto(annotation.chapter);
+    if (this.rangeOf(annotation.id)) this.scrollToMark(annotation.id);
+  }
+
+  private scrollToMark(id: string): void {
+    this.revealing = '';
+    if (this.layout.mode !== 'scroll') return;
+    const rect = this.rangeOf(id)?.getBoundingClientRect();
+    if (!rect?.height) return;
+    const view = this.container.getBoundingClientRect();
+    // A third of the way down, where the eye lands after a jump.
+    this.container.scrollTop += rect.top - view.top - view.height / 3;
+  }
+
+  /** The page a node of the viewer belongs to (0-based), or -1. */
+  pageOf(node: Node | null): number { return pageOf(node); }
 
   setLayout(layout: PdfLayout): void {
     if (layout.mode === this.layout.mode && layout.double === this.layout.double) return;

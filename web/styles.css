@@ -3425,6 +3425,16 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .pdf-container[data-mode="paged"] .pdfViewer .page { margin: 0 auto; }
 .pdf-container .pdfViewer .spread { display: flex; justify-content: center; gap: 0; }
 .pdf-container[data-mode="paged"] .pdfViewer .spread .page { margin: 0; }
+/* Highlights and underlines on PDF pages (pdf-marks.ts): a layer under the transparent text layer
+   (both z-index 0, the text layer later), multiplied as a whole onto the rendered page so its
+   glyphs stay dark and overlapping blocks do not darken each other. Clicks and hovers reach the
+   text layer; PdfView finds marks and tips by position. */
+.pdf-container .dr-pdf-marks { position: absolute; inset: 0; z-index: 0; pointer-events: none; mix-blend-mode: multiply; }
+.pdf-container .dr-pdf-mark { position: absolute; border-radius: 1px; }
+.pdf-container .dr-pdf-underline { height: 2px; margin-top: 1px; border-radius: 0; }
+.pdf-container .dr-pdf-note-tip { position: absolute; width: 14px; height: 14px; margin: -9px 0 0 -3px; font: normal 400 14px/14px "Segoe Fluent Icons", "Segoe MDL2 Assets"; text-align: center; }
+.pdf-container .dr-pdf-note-tip-svg { background: currentColor; mask: var(--tip-mask) center / contain no-repeat; }
+.pdf-container[data-over-tip] .textLayer { cursor: pointer; }
 /* PDF pages keep their own type: the font size has nothing to change. */
 .reader-view[data-format="PDF"] .quick-font,
 .reader-view[data-format="PDF"] .quick-divider:has(+ .quick-font) { display: none; }

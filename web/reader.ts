@@ -32,16 +32,23 @@ import { DEFAULT_PALETTE, normalizeColor, paint, pushColor } from "./highlight-c
 import type { ReadingSettings } from "./settings-state.ts";
 // pdf.js is loaded with the first PDF book (openPdf), not with the reader.
 import type { PdfView } from "./pdf-view.ts";
+import type { PageAnchor } from "./pdf-marks.ts";
 import type { Annotation, AnnotationStyle, ApplicationSettings, Book, Dictionary, Settings, TextAnchor } from "./types.ts";
 
 type Timer = ReturnType<typeof setTimeout>;
 type Corner = "top" | "bottom";
 type MarkStyle = Exclude<AnnotationStyle, "note">;
-/** The passage the selection menu acts on: a live text selection or an existing annotation. */
-interface Selection { range: Range; text: string; annotationId: string; pinned?: boolean }
+/**
+ * The passage the selection menu acts on: a live text selection or an existing annotation. On a
+ * PDF, `pages` is the selection anchored page by page (a passage can cross a page break).
+ */
+interface Selection { range: Range; text: string; annotationId: string; pinned?: boolean; pages?: PageAnchor[] }
 interface BookStats { bookId: string; chars: (number | undefined)[]; exact: Map<number, number>; layout: string; failed?: boolean }
 interface SearchResult { chapter: number; title: string; snippet: string }
-type AnnotationValues = Partial<TextAnchor> & Partial<Pick<Annotation, "id" | "note" | "color" | "style">>;
+/** `chapter` defaults to the annotation's own (when editing one), else the chapter being read. */
+type AnnotationValues = Partial<TextAnchor> & Partial<Pick<Annotation, "id" | "note" | "color" | "style" | "chapter">>;
+/** A passage with a note: the chapter frame's (annotations.ts) or a PDF page's (pdf-view.ts). */
+type NotedPassage = Pick<NoteMark, "id" | "range" | "note" | "ink">;
 /** Settings as `apply` accepts them: the full transport object, or just the reading group. */
 type AppliedSettings = Settings | (ReadingSettings & { application?: undefined; reading?: undefined }) |
   { reading: ReadingSettings; application?: ApplicationSettings };
@@ -635,6 +642,28 @@ export class Reader {
         this.report();
       };
       view.onSelection = range => { if (this.isPdf()) this.showSelectionMenu(range); };
+      // As in the chapter frame: a click on a marked passage opens its menu, a tip its note.
+      view.onMarkClick = (id, tip) => {
+        const range = this.isPdf() ? view.rangeOf(id) : null;
+        if (!range) return;
+        this.hideNotePeek();
+        this.showSelectionMenu(range, id);
+        if (tip) this.openAnnotationDialog();
+        // Opened by a click, not a text selection: the click's collapsed caret must not close it.
+        else if (this.selection) this.selection.pinned = true;
+      };
+      view.container.addEventListener("pointerdown", event => {
+        if (event.button !== 0 || view.tipAt(event.clientX, event.clientY)) return;
+        this.hideSelection();
+        this.hideNotePeek();
+      });
+      view.container.addEventListener("pointermove", event => { if (this.isPdf()) this.hoverNote(event); }, { passive: true });
+      // Menus point at a passage; once the pages scroll away from under them they close.
+      view.container.addEventListener("scroll", () => {
+        this.hideNotePeek();
+        if (!$("selection-menu").hidden) this.hideSelection();
+      }, { passive: true });
+      view.container.addEventListener("pointerleave", () => { if (this.notePeekId) this.scheduleNotePeekHide(); });
       // Wheel notches turn pages in the paged layouts, as in the chapter frame.
       view.container.addEventListener("wheel", event => {
         if (this.isPdf() && this.settings?.mode === "paged") void this.wheel(event);
@@ -652,6 +681,7 @@ export class Reader {
       this.loading = false;
     }
     if (this.book !== book) return;
+    this.pdf.setAnnotations(this.annotations);
     this.chapter = Math.min(page, Math.max(0, book.chapters.length - 1));
     this.ratio = ratio;
     this.report();
@@ -913,6 +943,13 @@ export class Reader {
   /** The TOC title owning a text offset in a chapter; the file's own heading is the fallback. */
   noteSectionTitle(chapter: number, positions?: ReadonlyMap<number, number>, offset?: number): string {
     const book = this.book!;
+    if (this.isPdf()) {
+      // The outline entry the page belongs to, and the page itself: PDF readers cite pages.
+      const href = pdfTocHref(book.toc, chapter);
+      const section = href ? book.toc.find(item => item.href === href)?.title : "";
+      // Without an outline the TOC lists the pages themselves (engine/src/pdf.cpp save_pdf_index).
+      return section && !/^第 \d+ 页$/.test(section) ? `${section} · 第 ${chapter + 1} 页` : `第 ${chapter + 1} 页`;
+    }
     const item = book.chapters[chapter];
     const index = tocSelectionIndex(book.toc, item?.href, { positions, offset });
     return (index >= 0 ? book.toc[index].title : "") || item?.title || "";
@@ -1029,8 +1066,12 @@ export class Reader {
       if (!this.pdf?.open) return;
       this.hideSelection();
       const page = Math.min(chapter, this.book.chapters.length - 1);
+      const annotation = annotationId ? this.annotations.find(item => item.id === annotationId) : undefined;
       if (query) this.pdf.search(query, page);
-      else {
+      else if (annotation) {
+        this.pdf.clearSearch();
+        this.pdf.reveal(annotation);
+      } else {
         this.pdf.clearSearch();
         this.pdf.goto(page, chapter >= this.book.chapters.length ? 1 : ratio);
       }
@@ -1232,6 +1273,8 @@ export class Reader {
   }
 
   refreshAnnotations() {
+    // PDF pages draw their own marks as pdf.js renders them (pdf-marks.ts).
+    if (this.isPdf()) { this.pdf?.setAnnotations(this.annotations); return; }
     if (!this.doc || !this.annotationLayer) return;
     const chapter = this.chapter;
     const current = (this.annotations || []).filter(
@@ -1544,7 +1587,7 @@ export class Reader {
     this.hideSelection();
     this.hideNotePeek();
     if (sidebarOpen) this.setTocExpanded(false);
-    this.doc?.getSelection()?.removeAllRanges();
+    this.clearTextSelection();
     return true;
   }
 
@@ -2001,8 +2044,7 @@ export class Reader {
     }
     if ($("selection-menu").hidden) return false;
     this.hideSelection();
-    this.doc?.getSelection()?.removeAllRanges();
-    if (this.isPdf()) document.getSelection()?.removeAllRanges();
+    this.clearTextSelection();
     return true;
   }
 
@@ -2021,7 +2063,15 @@ export class Reader {
     const text = range.toString().trim();
     if (!text) return;
     this.hideNotePeek();
-    if (!annotationId) {
+    // A PDF selection is anchored page by page now: the range's text layer can be re-rendered.
+    const pages = this.isPdf() ? this.pdf?.anchors(range) ?? [] : undefined;
+    if (!annotationId && pages) {
+      // Selecting exactly a marked passage acts on that mark, as in the chapter frame.
+      const [part] = pages;
+      if (pages.length === 1)
+        annotationId = this.annotations.find(item => item.chapter === part.page &&
+          item.start === part.anchor.start && item.end === part.anchor.end)?.id ?? "";
+    } else if (!annotationId) {
       for (const [id, candidate] of this.annotationLayer?.ranges || []) {
         if (range.compareBoundaryPoints(Range.START_TO_START, candidate) === 0 &&
             range.compareBoundaryPoints(Range.END_TO_END, candidate) === 0) {
@@ -2035,13 +2085,14 @@ export class Reader {
       range: range.cloneRange(),
       text,
       annotationId,
+      pages,
     };
     this.syncMarkButtons();
     $("mark-palette").hidden = true;
     this.paletteStyle = "";
     const actions = this.appSettings.selectionActions;
-    // PDF pages take no highlights or notes yet: their text has no saved anchors.
-    const markable = !this.isPdf();
+    // Text outside a PDF page's text layer (none on scanned pages) has nothing to anchor a mark to.
+    const markable = !pages || pages.length > 0 || Boolean(existing);
     $("selection-highlight-group").hidden = !actions.highlight || !markable;
     $("selection-underline-group").hidden = !actions.underline || !markable;
     $("selection-note").hidden = !actions.note || !markable;
@@ -2150,7 +2201,7 @@ export class Reader {
     try {
       if (existing.note) await this.saveAnnotation({ ...existing, style: "note" });
       else await this.removeAnnotation(existing);
-      this.doc?.getSelection()?.removeAllRanges();
+      this.clearTextSelection();
     } catch (error) { toast(errorMessage(error), "error"); }
   }
 
@@ -2161,7 +2212,7 @@ export class Reader {
     try {
       if (existing.style === "note") await this.removeAnnotation(existing);
       else await this.saveAnnotation({ ...existing, note: "" });
-      this.doc?.getSelection()?.removeAllRanges();
+      this.clearTextSelection();
       toast("笔记已删除", "success");
     } catch (error) { toast(errorMessage(error), "error"); }
   }
@@ -2169,7 +2220,7 @@ export class Reader {
   /** Resting on a noted passage (or its tip) shows the note after a short pause. */
   hoverNote(event: PointerEvent): void {
     if (event.buttons || !$("selection-menu").hidden) return;
-    const note = this.annotationLayer?.noteAtPoint(event);
+    const note: NotedPassage | null | undefined = this.isPdf() ? this.pdf?.noteAt(event) : this.annotationLayer?.noteAtPoint(event);
     if (note?.id === this.notePeekId) { clearTimeout(this.notePeekTimer); if (!$("note-peek").hidden) return; }
     if (!note) { if (this.notePeekId) this.scheduleNotePeekHide(); return; }
     clearTimeout(this.notePeekTimer);
@@ -2177,8 +2228,9 @@ export class Reader {
     this.notePeekTimer = setTimeout(() => this.showNotePeek(note), $("note-peek").hidden ? 350 : 0);
   }
 
-  showNotePeek(note: NoteMark): void {
-    const rect = this.annotationLayer?.rect(note.range);
+  showNotePeek(note: NotedPassage): void {
+    // PDF pages are in this document; chapter frame ranges are measured through their frame.
+    const rect = this.isPdf() ? note.range.getBoundingClientRect() : this.annotationLayer?.rect(note.range);
     if (!rect || !$("selection-menu").hidden) return;
     const peek = $("note-peek");
     $("note-peek-text").textContent = note.note;
@@ -2205,9 +2257,20 @@ export class Reader {
     if ($("note-peek")) $("note-peek").hidden = true;
   }
 
-  selectionAnchor() {
+  /** The selection's anchor; on a PDF, only a passage within one page has a single anchor. */
+  selectionAnchor(): AnnotationValues | null {
     if (!this.selection) return null;
+    if (this.selection.pages) {
+      const [part, ...rest] = this.selection.pages;
+      return part && !rest.length ? { ...part.anchor, chapter: part.page } : null;
+    }
     return anchorFromRange(this.doc!, this.selection.range);
+  }
+
+  /** Clears the reader's text selection, in the chapter frame or on the PDF pages. */
+  clearTextSelection() {
+    this.doc?.getSelection()?.removeAllRanges();
+    if (this.isPdf()) document.getSelection()?.removeAllRanges();
   }
 
   async saveSelection(color = this.palette()[0], style: MarkStyle = "highlight"): Promise<void> {
@@ -2216,20 +2279,24 @@ export class Reader {
     const existing = this.annotations.find(
       (annotation) => annotation.id === selection.annotationId,
     );
-    const anchor = this.selectionAnchor();
-    if (!anchor) {
+    // A new mark over a page break becomes one mark per page, each anchored in its own page's text.
+    const anchors: AnnotationValues[] = existing ? [existing]
+      : selection.pages ? selection.pages.map(part => ({ ...part.anchor, chapter: part.page }))
+      : [this.selectionAnchor()].filter((anchor): anchor is AnnotationValues => Boolean(anchor));
+    if (!anchors.length) {
       toast("这段文字无法稳定定位，请缩小选择范围。");
       return;
     }
     try {
-      await this.saveAnnotation({
-        ...anchor,
-        id: existing?.id || "",
-        note: existing?.note || "",
-        color,
-        style,
-      });
-      this.doc?.getSelection()?.removeAllRanges();
+      for (const anchor of anchors)
+        await this.saveAnnotation({
+          ...anchor,
+          id: existing?.id || "",
+          note: existing?.note || "",
+          color,
+          style,
+        });
+      this.clearTextSelection();
       if (style !== "underline") toast("已添加高亮", "success");
     } catch (error) {
       toast(errorMessage(error), "error");
@@ -2267,10 +2334,12 @@ export class Reader {
 
   async saveAnnotation(values: AnnotationValues): Promise<Annotation> {
     const book = this.book!;
+    // On a PDF spread or a scrolled page, the passage's page need not be the one being read.
+    const chapter = values.chapter ?? this.annotations.find(item => item.id && item.id === values.id)?.chapter ?? this.chapter;
     const annotation = {
       id: values.id || "",
-      chapter: this.chapter,
-      href: book.chapters[this.chapter]?.href,
+      chapter,
+      href: book.chapters[chapter]?.href,
       start: values.start,
       end: values.end,
       quote: values.quote,
@@ -2332,6 +2401,11 @@ export class Reader {
   openAnnotationDialog() {
     if (!this.selection) return;
     const selection = this.selection;
+    // A note belongs to one passage on one page; a mark over a page break is one mark per page.
+    if (!selection.annotationId && selection.pages && selection.pages.length !== 1) {
+      toast(selection.pages.length ? "笔记需要选在同一页内；跨页的文字可以直接高亮或划线。" : "这段文字无法稳定定位，请重新选择。");
+      return;
+    }
     this.editingAnnotation =
       this.annotations.find(
         (annotation) => annotation.id === selection.annotationId,
@@ -2403,7 +2477,7 @@ export class Reader {
         color: this.dialogColor,
         style: this.dialogStyle(),
       });
-      this.doc?.getSelection()?.removeAllRanges();
+      this.clearTextSelection();
       this.selection = null;
       $<HTMLDialogElement>("annotation-dialog").close();
       toast("笔记已保存", "success");
@@ -2419,7 +2493,7 @@ export class Reader {
     this.annotations = this.annotations.filter((item) => item.id !== annotation.id);
     if (this.editingAnnotation?.id === annotation.id) this.editingAnnotation = null;
     this.hideSelection();
-    this.doc?.getSelection()?.removeAllRanges();
+    this.clearTextSelection();
     this.refreshAnnotations();
     this.notes();
   }
@@ -2440,7 +2514,7 @@ export class Reader {
     try {
       await call("copy", { text: this.selection.text });
       this.hideSelection();
-      this.doc?.getSelection()?.removeAllRanges();
+      this.clearTextSelection();
       toast("已复制选中文字", "success");
     } catch (error) {
       toast(errorMessage(error), "error");
@@ -2478,7 +2552,7 @@ export class Reader {
     if (!this.selection) return;
     const quote = this.selection.text;
     this.hideSelection();
-    this.doc?.getSelection()?.removeAllRanges();
+    this.clearTextSelection();
     $("toc-panel").hidden = false;
     this.onReadingSetting?.({ showToc: true });
     this.setTocExpanded(true);

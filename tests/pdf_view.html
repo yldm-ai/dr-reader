@@ -87,6 +87,80 @@ try {
   await until(() => view.position().page === 2 && document.querySelector('.textLayer .highlight'), 'search jumps to the match');
   view.clearSearch();
 
+  // Annotations. The page text the anchors use is the text layer's, which must equal pdf.js's text
+  // content with the text layer's own parameters (pdf-marks.ts), with line ends as "\n".
+  const marks = await import('/web/pdf-marks.ts');
+  const { openPdf } = await import('/web/pdf-document.ts');
+  const pdf = await openPdf(book);
+  view.goto(0);
+  for (const pageNumber of [1, 2]) {
+    await until(() => document.querySelector(`.page[data-page-number="${pageNumber}"] .textLayer span`), `text layer ${pageNumber}`);
+    const content = await (await pdf.getPage(pageNumber)).getTextContent({ includeMarkedContent: true, disableNormalization: true });
+    const expected = content.items.filter(item => 'str' in item).map(item => item.str + (item.hasEOL ? '\n' : '')).join('');
+    const actual = marks.pageTextIndex(document.querySelector(`.page[data-page-number="${pageNumber}"] .textLayer`)).text;
+    check(actual === expected, `page ${pageNumber} text layer index must match its text content: ${JSON.stringify(actual)} vs ${JSON.stringify(expected)}`);
+  }
+  await pdf.loadingTask.destroy();
+  const textNode = (pageNumber, word) => {
+    const span = [...document.querySelectorAll(`.page[data-page-number="${pageNumber}"] .textLayer span`)].find(item => item.textContent.includes(word));
+    const node = document.createTreeWalker(span, NodeFilter.SHOW_TEXT).nextNode();
+    return { node, offset: node.data.indexOf(word) };
+  };
+  // A selection from page 1 into page 2 is anchored on both pages, each in its own text.
+  const from = textNode(1, 'quiet'), to = textNode(2, 'second');
+  const across = document.createRange();
+  across.setStart(from.node, from.offset);
+  across.setEnd(to.node, to.offset + 'second'.length);
+  const parts = view.anchors(across);
+  check(parts.length === 2 && parts[0].page === 0 && parts[0].anchor.quote === 'quiet morning starts the book.' &&
+    parts[1].page === 1 && parts[1].anchor.quote === 'Page two bravo\nA second', `cross-page anchors: ${JSON.stringify(parts)}`);
+  check(parts[0].anchor.prefix.endsWith('alpha\nThe ') && parts[1].anchor.start === 0 && parts[1].anchor.suffix.startsWith(' page'), 'anchors keep their context');
+  const whole = textNode(1, 'alpha');
+  const single = document.createRange();
+  single.setStart(whole.node, whole.offset);
+  single.setEnd(whole.node, whole.offset + 5);
+  const [alpha] = view.anchors(single);
+  check(alpha.page === 0 && alpha.anchor.start === 9 && alpha.anchor.end === 14 && alpha.anchor.quote === 'alpha', `offsets: ${JSON.stringify(alpha)}`);
+  // Painting: a highlight, an underline and a note, each on its own page.
+  const annotation = (id, page, anchor, style, note = '') => ({ id, chapter: page, href: `page-${page + 1}`, ...anchor, style, note, color: '#fbf3db' });
+  view.setAnnotations([
+    annotation('a', 0, alpha.anchor, 'highlight', '一条笔记'),
+    annotation('b', 1, parts[1].anchor, 'underline'),
+    annotation('c', 0, { ...alpha.anchor, start: 0, end: 4, quote: 'Page', prefix: '', suffix: ' one' }, 'note', '只有笔记'),
+    annotation('elsewhere', 0, { start: 0, end: 4, quote: 'Gone', prefix: '', suffix: '' }, 'highlight'),
+  ]);
+  const page1 = document.querySelector('.page[data-page-number="1"]');
+  const blocks = [...page1.querySelectorAll('.dr-pdf-marks .dr-pdf-mark[data-id="a"]')];
+  check(blocks.length === 1 && getComputedStyle(page1.querySelector('.dr-pdf-marks')).mixBlendMode === 'multiply', 'one line block, multiplied onto the page');
+  check(page1.querySelector('.dr-pdf-marks').nextElementSibling === page1.querySelector('.textLayer'), 'marks lie under the text layer');
+  check(!page1.querySelector('[data-id="elsewhere"]'), 'a passage no longer in the page draws nothing');
+  const block = blocks[0].getBoundingClientRect(), word = single.getBoundingClientRect();
+  check(Math.abs(block.left - word.left) < 2 && Math.abs(block.right - word.right) < 2 && Math.abs(block.top - word.top) < 2,
+    `the block covers the word: ${JSON.stringify([block, word])}`);
+  check(view.markAt((block.left + block.right) / 2, (block.top + block.bottom) / 2) === 'a', 'a click on the block finds the mark');
+  const tip = page1.querySelector('.dr-pdf-note-tip[data-id="a"]').getBoundingClientRect();
+  check(view.tipAt(tip.left + 7, tip.top + 7) === 'a' && Math.abs(tip.left + 3 - block.right) < 2, 'the note tip sits at the passage end');
+  const peek = view.noteAt({ clientX: (block.left + block.right) / 2, clientY: (block.top + block.bottom) / 2 });
+  check(peek?.note === '一条笔记' && peek.range.toString() === 'alpha', 'the note under the pointer');
+  const hit = page1.querySelector('.dr-pdf-mark[data-id="c"]');
+  check(hit?.classList.contains('dr-pdf-hit') && !hit.style.background, 'a note without a mark has invisible blocks for hover');
+  await until(() => document.querySelector('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]'), 'underline on page 2');
+  check(document.querySelectorAll('.page[data-page-number="2"] .dr-pdf-underline[data-id="b"]').length === 2, 'an underline per line');
+  // Zoom re-renders the pages: marks come back, still over their words.
+  document.querySelector('.pdf-view').style.width = '700px';
+  await until(() => {
+    const again = document.querySelector('.page[data-page-number="1"] .dr-pdf-mark[data-id="a"]')?.getBoundingClientRect();
+    const fresh = view.rangeOf('a')?.getBoundingClientRect();
+    return again && fresh && again.width < block.width - 5 && Math.abs(again.left - fresh.left) < 2 && Math.abs(again.right - fresh.right) < 2;
+  }, 'marks follow the zoomed page');
+  // Revealing a note on another page scrolls to it.
+  view.goto(2);
+  await until(() => view.position().page === 2, 'away');
+  view.reveal(annotation('b', 1, parts[1].anchor, 'underline'));
+  await until(() => view.position().page === 1, 'reveal scrolls to the mark');
+  view.setAnnotations([]);
+  check(!document.querySelector('.dr-pdf-mark'), 'removing annotations clears the marks');
+
   view.close();
   check(!document.querySelector('.pdfViewer .page'), 'closing removes the pages');
   document.getElementById('result').textContent = 'PASS';

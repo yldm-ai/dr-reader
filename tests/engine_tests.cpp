@@ -1269,6 +1269,28 @@ int main()
             require(library.chapter_lengths(id).size() == 3, "every page has a length");
             const auto files = library.agent_book_files(id);
             require(files.size() == 4 && files[2].second.find("灯笼") != std::string::npos, "AI book search gets the page text");
+            // Annotations: chapter = page, href = "page-N", offsets in the page's text-layer text.
+            library.save_annotation(id, {{"chapter", 0}, {"href", "page-1"}, {"start", 0}, {"end", 3}, {"quote", "清晨的"},
+                                         {"prefix", ""}, {"suffix", "第一页"}, {"note", ""}, {"color", "#fbf3db"}, {"style", "highlight"}});
+            library.save_annotation(id, {{"chapter", 1}, {"href", "page-2"}, {"start", 0}, {"end", 2}, {"quote", "灯笼"},
+                                         {"prefix", ""}, {"suffix", "出现"}, {"note", "第二页的笔记"}, {"color", "#ddedea"}, {"style", "underline"}});
+            library.save_annotation(id, {{"chapter", 2}, {"href", "page-3"}, {"start", 0}, {"end", 1}, {"quote", "x"},
+                                         {"prefix", ""}, {"suffix", ""}, {"note", "空白页上的笔记"}, {"color", "#ddedea"}, {"style", "note"}});
+            rejects([&] { library.save_annotation(id, {{"chapter", 1}, {"href", "page-1"}, {"start", 0}, {"end", 1}, {"quote", "x"},
+                                                       {"prefix", ""}, {"suffix", ""}, {"note", ""}, {"color", "#ddedea"}, {"style", "highlight"}}); },
+                    "a PDF annotation's href must name its page");
+            const auto markdown = library.export_notes_markdown(id);
+            const auto opening = markdown.find("## 开篇"), lantern = markdown.find("## 灯笼");
+            require(opening != std::string::npos && lantern != std::string::npos && opening < lantern &&
+                        markdown.find("清晨的") > opening && markdown.find("清晨的") < lantern &&
+                        markdown.find("第二页的笔记") > lantern && markdown.find("第 2 页") != std::string::npos &&
+                        markdown.find("空白页上的笔记") > lantern && markdown.find("第 3 页") != std::string::npos &&
+                        markdown.find("## 第") == std::string::npos,
+                    "PDF notes are grouped by outline section and cite their pages");
+            const auto backup = library.export_notes(id);
+            for (const auto &note : library.annotations(id)) library.remove_annotation(id, note["id"]);
+            const auto restored = library.import_notes(id, backup);
+            require(restored["imported"] == 3 && library.annotations(id).size() == 3, "PDF notes back up and restore");
             library.save_position(id, {{"chapter", 1}, {"ratio", 0.5}});
             book = library.save_pdf_index(id, {{"pages", 3}, {"scanned", true}});
             require(book["position"]["chapter"] == 1 && book["toc"].size() == 3 && book["warnings"].size() == 1,

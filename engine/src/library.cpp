@@ -587,12 +587,39 @@ std::string Library::export_notes_markdown(const std::string &id) const
     std::unordered_map<int, SectionLocator> locators;
     std::string previous;
     int previous_chapter = -1;
+    // PDF chapters are pages ("page-N", no content file): a note's section is the outline entry
+    // starting at or before its page, and every note cites its page.
+    const bool pdf = book.value("format", std::string()) == "PDF";
+    std::vector<std::pair<int, std::string>> outline;
+    if (pdf)
+        for (const auto &item : book.value("toc", Json::array()))
+        {
+            const auto href = item.value("href", std::string()), title = item.value("title", std::string());
+            // Without an outline the TOC lists the pages themselves; those are no sections.
+            if (!href.starts_with("page-") || title.empty() || title == "第 " + href.substr(5) + " 页") continue;
+            try { outline.emplace_back(std::stoi(href.substr(5)) - 1, title); }
+            catch (const std::exception &) {}
+        }
     for (const auto &note : notes)
     {
         const int chapter = note.at("chapter");
         const bool known = chapter >= 0 && static_cast<size_t>(chapter) < chapters.size();
         std::string title = known ? chapters[chapter].value("title", std::string()) : "";
-        if (known)
+        if (pdf)
+        {
+            // The outline keeps PDF order, but nested entries can share a page: take the last.
+            title.clear();
+            int best = -1;
+            for (const auto &[page, name] : outline)
+                if (page <= chapter && page >= best) { best = page; title = name; }
+            if (title.empty()) title = "正文";
+            if (title != previous)
+            {
+                out << "## " << escaped(title) << "\n\n";
+                previous = title;
+            }
+        }
+        else if (known)
         {
             auto found = locators.find(chapter);
             if (found == locators.end())
@@ -604,7 +631,7 @@ std::string Library::export_notes_markdown(const std::string &id) const
                     if (auto section = locator.title_at(*offset); !section.empty()) title = section;
         }
         if (title.empty()) title = "第 " + std::to_string(chapter + 1) + " 节";
-        if (chapter != previous_chapter || title != previous)
+        if (!pdf && (chapter != previous_chapter || title != previous))
         {
             out << "## " << escaped(title) << "\n\n";
             previous = title;
@@ -614,7 +641,9 @@ std::string Library::export_notes_markdown(const std::string &id) const
         std::string line;
         while (std::getline(quote, line)) out << "> " << line << '\n';
         const auto style = note.value("style", std::string("highlight"));
-        out << "\n标注：" << (style == "underline" ? "下划线" : style == "note" ? "笔记" : "高亮") << "\n";
+        out << "\n标注：" << (style == "underline" ? "下划线" : style == "note" ? "笔记" : "高亮");
+        if (pdf) out << "　·　第 " << chapter + 1 << " 页";
+        out << "\n";
         const auto text = note.value("note", std::string());
         if (!text.empty()) out << "\n**笔记**\n\n" << escaped(text) << "\n";
         out << "\n---\n\n";

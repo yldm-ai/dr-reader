@@ -1,0 +1,132 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF highlights and notes in the reader</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+// The built app (dist, with its CSP) on the native mock, reading the original three-page PDF
+// fixture that scripts/test-browser.ts serves as books.dr-reader.local/pdf-fixture/book.pdf.
+import { bootstrapFixture } from './frontend-fixtures.ts';
+const output = document.getElementById('result');
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async (predicate, message) => {
+  for (let i = 0; i < 500; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error(`timed out: ${typeof message === 'function' ? message() : message}`);
+};
+try {
+  const fixture = bootstrapFixture();
+  const pages = [1, 2, 3].map(n => ({ href: `page-${n}`, title: `第 ${n} 页` }));
+  fixture.books = [{ id: 'pdf-fixture', title: 'Lantern Notes', author: 'Fixture Writer', addedAt: 1, lastRead: 0, progress: 0,
+    format: 'PDF', file: 'book.pdf', pdfIndexed: true, chapters: pages, bookmarks: [],
+    toc: [{ title: 'Opening', href: 'page-1', depth: 0 }, { title: 'Lantern', href: 'page-3', depth: 0 }] }];
+  const html = await (await fetch('../dist/index.html')).text();
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:1200px;height:900px;border:0';
+  const mock = `<script type="module">import { installNativeMock } from '/tests/frontend-fixtures.ts';window.nativeProbe=installNativeMock(${JSON.stringify(fixture)});<\/script>`;
+  frame.srcdoc = html.replace('<head>', `<head><base href="${location.origin}/dist/">${mock}`);
+  document.body.append(frame);
+  await until(() => frame.contentDocument?.querySelector('.book-card[data-book-id="pdf-fixture"]'), 'library');
+  const doc = frame.contentDocument, win = frame.contentWindow;
+  const probe = () => win.nativeProbe.data;
+  doc.querySelector('.book-card[data-book-id="pdf-fixture"]').click();
+  const layer = n => doc.querySelector(`#pdf-view .page[data-page-number="${n}"] .textLayer`);
+  await until(() => layer(1)?.querySelector('span'), 'the first page and its text layer');
+  const textNode = (n, word) => {
+    const span = [...layer(n).querySelectorAll('span')].find(item => item.textContent.includes(word));
+    const node = doc.createTreeWalker(span, win.NodeFilter.SHOW_TEXT).nextNode();
+    return { node, offset: node.data.indexOf(word) };
+  };
+  const select = (n, word) => {
+    const { node, offset } = textNode(n, word);
+    const range = doc.createRange();
+    range.setStart(node, offset);
+    range.setEnd(node, offset + word.length);
+    doc.getSelection().removeAllRanges();
+    doc.getSelection().addRange(range);
+    node.parentElement.dispatchEvent(new win.MouseEvent('mouseup', { bubbles: true }));
+    return range;
+  };
+  const menu = doc.getElementById('selection-menu');
+  const center = element => { const rect = element.getBoundingClientRect(); return { clientX: (rect.left + rect.right) / 2, clientY: (rect.top + rect.bottom) / 2 }; };
+  const clickAt = (element, point) => {
+    for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'])
+      element.dispatchEvent(new (type.startsWith('pointer') ? win.PointerEvent : win.MouseEvent)(type, { bubbles: true, button: 0, isPrimary: true, ...point }));
+  };
+
+  // Select a word: the full menu offers marks and notes on PDF pages too.
+  const range = select(1, 'alpha');
+  await until(() => !menu.hidden, 'selection menu');
+  for (const id of ['selection-highlight-group', 'selection-underline-group', 'selection-note'])
+    check(!doc.getElementById(id).hidden, `${id} is offered on a PDF page`);
+  doc.getElementById('selection-highlight').click();
+  await until(() => probe().annotations?.length === 1, 'highlight saved');
+  const [saved] = probe().annotations;
+  check(saved.chapter === 0 && saved.href === 'page-1' && saved.start === 9 && saved.end === 14 && saved.quote === 'alpha' &&
+    saved.prefix === 'Page one ' && saved.suffix.startsWith('\nThe quiet') && saved.style === 'highlight', `saved: ${JSON.stringify(saved)}`);
+  await until(() => doc.getSelection().isCollapsed && menu.hidden, 'saving clears the selection and the menu');
+  const block = () => doc.querySelector(`#pdf-view .dr-pdf-mark[data-id="${saved.id}"]`);
+  await until(() => block(), 'the highlight is drawn');
+  const word = range.getBoundingClientRect(), drawn = block().getBoundingClientRect();
+  check(Math.abs(drawn.left - word.left) < 2 && Math.abs(drawn.right - word.right) < 2, 'the block covers the word');
+  check(doc.querySelector('#notes-content .note-entry em')?.textContent === 'Opening · 第 1 页', `notes list label: ${doc.querySelector('#notes-content .note-entry em')?.textContent}`);
+
+  // Click the mark: its menu, with the highlight shown as applied; then write a note.
+  clickAt(layer(1), center(block()));
+  await until(() => !menu.hidden && doc.getElementById('selection-highlight').getAttribute('aria-pressed') === 'true', 'the mark\'s menu');
+  doc.getElementById('selection-note').click();
+  const dialog = doc.getElementById('annotation-dialog');
+  await until(() => dialog.open, 'note dialog');
+  check(doc.getElementById('annotation-quote').textContent === 'alpha', 'the dialog quotes the passage');
+  doc.getElementById('annotation-note').value = '原创的页边笔记';
+  doc.getElementById('annotation-save').click();
+  await until(() => probe().annotations[0]?.note === '原创的页边笔记' && !dialog.open, 'note saved');
+  check(probe().annotations.length === 1 && probe().annotations[0].id === saved.id && probe().annotations[0].chapter === 0, 'the note edits the same annotation');
+  const tip = () => doc.querySelector(`#pdf-view .dr-pdf-note-tip[data-id="${saved.id}"]`);
+  await until(() => tip(), 'note tip');
+
+  // Resting on the tip previews the note.
+  layer(1).dispatchEvent(new win.PointerEvent('pointermove', { bubbles: true, ...center(tip()) }));
+  await until(() => !doc.getElementById('note-peek').hidden, 'note preview');
+  check(doc.getElementById('note-peek-text').textContent === '原创的页边笔记', 'the preview shows the note');
+
+  // Underline a passage on page 1 in the colour picked from the palette.
+  select(1, 'morning');
+  await until(() => !menu.hidden, 'menu for the second passage');
+  doc.getElementById('selection-underline').click();
+  await until(() => probe().annotations.length === 2, 'underline saved');
+  const underline = probe().annotations.find(item => item.style === 'underline');
+  check(underline.quote === 'morning' && underline.chapter === 0, 'underline anchored');
+  await until(() => doc.querySelector(`#pdf-view .dr-pdf-underline[data-id="${underline.id}"]`), 'underline drawn');
+
+  // Removing the highlight keeps the note; deleting the note then removes the passage.
+  clickAt(layer(1), center(block()));
+  await until(() => !menu.hidden, 'menu again');
+  doc.getElementById('selection-highlight').click();
+  await until(() => probe().annotations.find(item => item.id === saved.id)?.style === 'note', 'highlight removed, note kept');
+  await until(() => block()?.classList.contains('dr-pdf-hit'), 'the noted passage keeps a hover target');
+  clickAt(layer(1), center(tip()));
+  await until(() => dialog.open, 'the tip opens the note');
+  doc.getElementById('annotation-delete').click();
+  await until(() => !probe().annotations.some(item => item.id === saved.id) && !tip(), 'note deleted');
+
+  // Turning to page 2 and back keeps the underline (pages re-render their text layers).
+  doc.getElementById('next-page').click();
+  await until(() => doc.getElementById('reader-location').textContent.startsWith('第 2'), 'page 2');
+  doc.getElementById('prev-page').click();
+  await until(() => doc.querySelector(`#pdf-view .page[data-page-number="1"] .dr-pdf-underline[data-id="${underline.id}"]`), 'underline back on page 1');
+
+  // The notes list jumps to a mark on another page.
+  doc.getElementById('next-page').click();
+  doc.getElementById('next-page').click();
+  await until(() => doc.getElementById('reader-location').textContent.startsWith('第 3'), 'page 3');
+  doc.querySelector('[data-tab="notes"], #tab-notes')?.click();
+  doc.querySelector('#notes-content .note-entry').click();
+  await until(() => doc.getElementById('reader-location').textContent.startsWith('第 1'), 'the notes list opens the page');
+
+  document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS pdf reader annotations';
+} catch (error) {
+  document.documentElement.dataset.result = 'fail'; output.textContent = String(error?.stack || error);
+}
+</script>

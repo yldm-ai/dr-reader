@@ -527,7 +527,15 @@ export class ReaderMotion {
     }
     if (!recovered.length) { overlay.remove(); return; }
     const view = transaction.frame.contentWindow!;
-    const pane = recovered.shift()!;
+    // The next turn's cover is shown at once. Prefer the copy already at the page on show (the
+    // one that just landed): another copy scrolled there inside this invisible overlay kept
+    // showing its previous page for a frame or two once shown, when a picture in it had its own
+    // compositor layer, so the page left behind flashed at the start of the next turn.
+    const at = recovered.findIndex(candidate => {
+      const window = candidate.querySelector('iframe')!.contentWindow!;
+      return Math.abs(window.scrollX - view.scrollX) < .5 && Math.abs(window.scrollY - view.scrollY) < .5;
+    });
+    const pane = recovered.splice(Math.max(0, at), 1)[0];
     pane.querySelector('iframe')!.contentWindow!.scrollTo(view.scrollX, view.scrollY);
     pane.style.visibility = 'visible';
     this.standby = { key: this.motionKey, revision: this.revision, doc, x: view.scrollX, y: view.scrollY,

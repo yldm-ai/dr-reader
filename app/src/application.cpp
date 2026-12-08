@@ -781,7 +781,8 @@ int Application::run(HINSTANCE instance)
         {
             last_pointer_ = screen;
             pointer_moved_at_ = GetTickCount64();
-            if (cursor_settling_)
+            // A pending arrow may be a frame load's; its timer decides. Anything else shows now.
+            if (cursor_settling_ && webview_.system_cursor() != 32512) // OCR_NORMAL
             {
                 cursor_settling_ = false;
                 ++cursor_settle_generation_;
@@ -814,15 +815,20 @@ int Application::run(HINSTANCE instance)
         // Each iframe the page inserts (page copies prepared for turns) makes Chromium report
         // the arrow until it has loaded, then the text cursor again: under a still pointer that
         // blinked several times after every turn. A still pointer keeps the cursor shown until
-        // the page's cursor has been steady for a moment; a moving one follows it at once.
-        if (cursor_hold_ || GetTickCount64() - pointer_moved_at_ < 100 || !shown_cursor_)
+        // the page's cursor has been steady for a moment. A moving one follows it at once, except
+        // to the arrow, the cursor of those loads: a pointer moved onto text while a copy loaded
+        // still blinked. The arrow then waits briefly; the loads' arrows last 5-30 ms.
+        const bool moving = GetTickCount64() - pointer_moved_at_ < 100;
+        if (cursor_hold_ || !shown_cursor_ || (moving && webview_.system_cursor() != 32512)) // OCR_NORMAL
         {
+            if (cursor_settling_) { cursor_settling_ = false; ++cursor_settle_generation_; }
             window_.update_cursor();
             return;
         }
+        if (moving && cursor_settling_) return; // The arrow already waiting keeps its deadline.
         cursor_settling_ = true;
         const auto generation = ++cursor_settle_generation_;
-        window_.after(80, [this, generation] {
+        window_.after(moving ? 50 : 80, [this, generation] {
             if (generation != cursor_settle_generation_) return;
             cursor_settling_ = false;
             window_.update_cursor();

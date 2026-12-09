@@ -236,7 +236,9 @@ function render() {
     const card = document.createElement("button");
     card.className = "book-card";
     card.setAttribute("aria-label", `阅读 ${book.title}`);
-    card.innerHTML = `<div class="cover-wrap">${cover(book)}</div><h3>${escape(book.title)}</h3><div class="book-author">${escape(book.author)}</div><div class="book-status">${book.lastRead ? `<span class="progress-track"><i style="width:${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%"></i></span><span>已读 ${(book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100)))}%</span>` : `<span class="new-label">未读</span><span>${escape(book.format || "EPUB")}</span>`}</div>`;
+    const percent = book.progress >= 1 ? 100 : Math.min(99, Math.round(book.progress * 100));
+    const format = `<span class="book-format">${escape(book.format || "EPUB")}</span>`;
+    card.innerHTML = `<div class="cover-wrap">${cover(book)}</div><h3>${escape(book.title)}</h3><div class="book-author">${escape(book.author)}</div><div class="book-status">${book.lastRead ? `<span class="progress-track"><i style="width:${percent}%"></i></span><span>已读 ${percent}%</span>${format}` : `<span class="new-label">未读</span>${format}`}</div>`;
     card.dataset.bookId = book.id;
     if (selecting) {
       card.setAttribute("aria-label", `选择 ${book.title}`);

@@ -189,6 +189,15 @@ export class AnnotationLayer {
     };
   }
 
+  /** The range's last line box (where its note tip sits), in the shell window's coordinates. */
+  endRect(range: Range | null | undefined): ShellRect | null {
+    const end = [...range?.getClientRects() ?? []].filter(rect => rect.width && rect.height).at(-1);
+    if (!end) return null;
+    const frame = this.view.frameElement!.getBoundingClientRect();
+    return { left: frame.left + end.left, right: frame.left + end.right, top: frame.top + end.top,
+      bottom: frame.top + end.bottom, width: end.width, height: end.height };
+  }
+
   rangeAtPoint(event: PointerLike | null | undefined): { id: string; range: Range } | null {
     if (!event) return null;
     const position = this.doc.caretPositionFromPoint?.(

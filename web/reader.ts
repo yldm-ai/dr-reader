@@ -2284,8 +2284,13 @@ export class Reader {
   }
 
   showNotePeek(note: NotedPassage): void {
-    // PDF pages are in this document; chapter frame ranges are measured through their frame.
-    const rect = this.isPdf() ? note.range.getBoundingClientRect() : this.annotationLayer?.rect(note.range);
+    // The peek hangs from the passage's last line, at its note tip (drawn at the line's end): a
+    // passage running over several lines has a bounding box starting at the column's left edge,
+    // far from the tip. PDF pages are in this document; chapter frame ranges are measured through
+    // their frame.
+    const rect = this.isPdf()
+      ? [...note.range.getClientRects()].filter(line => line.width && line.height).at(-1)
+      : this.annotationLayer?.endRect(note.range);
     if (!rect || !$("selection-menu").hidden) return;
     const peek = $("note-peek");
     $("note-peek-text").textContent = note.note;
@@ -2294,7 +2299,8 @@ export class Reader {
     $("note-peek-text").scrollTop = 0;
     const width = peek.offsetWidth;
     const height = peek.offsetHeight;
-    const left = Math.max(12, Math.min(rect.left, innerWidth - width - 12));
+    // Starts just left of the tip (end of line - 3px, 14px wide), kept inside the window.
+    const left = Math.max(12, Math.min(rect.right - 12, innerWidth - width - 12));
     let top = rect.bottom + 8;
     if (top + height > innerHeight - 12) top = Math.max(8, rect.top - height - 8);
     peek.style.left = `${left}px`;

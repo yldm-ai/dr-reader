@@ -614,6 +614,14 @@ try {
         await page.mouse.move(frameBox.x + marked.rects[0].left + 6, frameBox.y + marked.rects[0].top + marked.rects[0].height / 2);
         await app.locator('#note-peek').waitFor({ state: 'visible' });
         if (await app.locator('#note-peek-text').textContent() !== '这是一条原创的测试笔记。') throw Error('hovering a noted passage must show its note');
+        // The preview hangs from the note tip at the passage's end, not from the passage's bounding
+        // box (whose left edge is the column's when the passage wraps).
+        const peekRect = await app.locator('#note-peek').boundingBox();
+        const tipX = frameBox.x + tipRect.left, tipBottom = frameBox.y + end.bottom;
+        const viewportWidth = page.viewportSize()!.width;
+        const expectedLeft = Math.max(12, Math.min(frameBox.x + end.right - 12, viewportWidth - peekRect.width - 12));
+        if (Math.abs(peekRect.x - expectedLeft) > 2 || (peekRect.y > tipBottom + 16 || peekRect.y < tipBottom) && peekRect.y + peekRect.height > frameBox.y + end.top)
+          throw Error(`note preview must open at the note tip: ${JSON.stringify({ peekRect, tipX, end })}`);
         await capture('note-peek.png');
         const noteBook = await (await app.$('#book-frame')).contentFrame();
         const notePage = await app.locator('#page-indicator').textContent();

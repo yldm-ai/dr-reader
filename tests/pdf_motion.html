@@ -63,6 +63,9 @@ async function turn(app, button, effect, expected) {
     if (stage && stage.style.visibility === 'visible') {
       seen.stage = true;
       seen.box ??= stage.getBoundingClientRect().toJSON();
+      // A spread's seam is the right page's shadow on the left page: the turn's pictures carry the
+      // live page's own shadow (pdf-view.ts picture), so the seam looks the same and turns with them.
+      seen.seam ||= stage.querySelector('iframe').contentDocument?.querySelectorAll('.pdf-picture-page')[1]?.style.boxShadow;
       // Slides, covers and fades move pictures in the stage itself (pdf-strip.ts).
       if ('strip' in stage.dataset && stage.dataset.mode === effect) {
         seen.overlay = true;
@@ -98,6 +101,7 @@ async function turn(app, button, effect, expected) {
   const stage = doc.querySelector('#pdf-view .pdf-turn-stage');
   check(!stage.querySelector('.page-motion, .pdf-picture') && !stage.querySelector('iframe').contentDocument.body.childElementCount &&
     !('strip' in stage.dataset), `${effect}: the turn leaves nothing behind`);
+  return seen;
 }
 
 try {
@@ -111,7 +115,9 @@ try {
   for (const effect of ['turn', 'turn-fold']) {
     const app = await open({ layout: 'double', doubleAnimation: effect });
     await until(() => app.doc.querySelectorAll('#pdf-view .pdfViewer .spread .page').length === 2, 'a two-page spread');
-    await turn(app, 'next-page', effect, '第 3');
+    const spreadSeam = getComputedStyle(app.doc.querySelectorAll('#pdf-view .pdfViewer .spread .page')[1]).boxShadow;
+    const seen = await turn(app, 'next-page', effect, '第 3');
+    check(spreadSeam !== 'none' && seen.seam === spreadSeam, `${effect}: the turning pictures carry the spread's seam as the live pages draw it (${seen.seam} vs ${spreadSeam})`);
     await until(() => app.doc.querySelector('#pdf-view .page[data-page-number="3"] .canvasWrapper canvas'), 'page 3 drawn');
     await turn(app, 'prev-page', effect, '第 1');
     app.frame.remove();

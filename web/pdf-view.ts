@@ -468,6 +468,9 @@ export class PdfView {
       const page = doc.createElement('div');
       page.className = 'pdf-picture-page';
       page.style.cssText = `left:${rect.left - box.left}px;top:${rect.top - box.top}px;width:${rect.width}px;height:${rect.height}px`;
+      // The live page's own shadow, as the theme draws it: in a spread, the right page's shadow is
+      // the seam on the left page. It is part of the pages, so a page turned over it covers it.
+      page.style.boxShadow = getComputedStyle(view.div).boxShadow;
       for (const canvas of view.div.querySelectorAll<HTMLCanvasElement>('.canvasWrapper canvas')) {
         const at = canvas.getBoundingClientRect();
         // A canvas pdf.js keeps hidden while it draws a replacement has no box.

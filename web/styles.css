@@ -3460,6 +3460,8 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .pdf-turn-stage[data-strip] > #book-frame { visibility: hidden; }
 .pdf-turn-stage > .pdf-picture { will-change: transform; }
 .pdf-turn-stage[data-mode="cover"] > .pdf-picture { box-shadow: 0 0 28px #00000029, 0 0 2px #0000001f; }
+/* Each picture carries its live page's shadow inline (pdf-view.ts picture): in a spread the right
+   page's shadow is the seam on the left page, which must not vanish while the pages move. */
 .pdf-picture-page { position: absolute; overflow: hidden; background: #fff; isolation: isolate; }
 .pdf-picture-page canvas { position: absolute; display: block; }
 .pdf-turn-stage .stpageflip-spine,

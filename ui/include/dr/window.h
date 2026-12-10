@@ -61,6 +61,7 @@ class Window
     void set_borderless(bool enabled);
     bool borderless() const { return borderless_; }
     void set_title(const std::wstring &title);
+    const std::wstring &title() const { return title_; }
     void post(std::function<void()> action);
     /**
      * While shown (the default), the Direct2D shell draws a static placeholder of the library

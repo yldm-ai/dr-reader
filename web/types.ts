@@ -59,6 +59,10 @@ export type LibrarySort = 'added' | 'read' | 'title' | 'author';
 export interface ApplicationSettings {
   theme: Theme;
   shell: 'mica' | 'direct2d' | 'webview2';
+  /** Window title: always "DR Reader", the open book's title, or titleText. */
+  titleMode?: 'app' | 'book' | 'custom';
+  /** Custom window title; blank falls back to "DR Reader". */
+  titleText?: string;
   animations: boolean;
   bookOpeningEnabled?: boolean;
   bookOpeningAnimation?: BookOpeningAnimation;

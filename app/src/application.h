@@ -24,6 +24,7 @@ class Application
     fs::path pick_notes_import_path();
     void apply_settings(const Json &settings);
     void send_caption();
+    void update_title();
     void release_cursor();
     bool receive_agent(const Json &id, const std::string &method, const Json &params);
     void list_agent_models(AgentRunner &runner, const AgentExecutable &agent, const Json &id);
@@ -54,6 +55,10 @@ class Application
     POINT last_pointer_{};
     ULONGLONG pointer_moved_at_ = 0;
     Json last_caption_;
+    // Window title setting ("app", "book" or "custom") and the open book it may show.
+    std::string title_mode_ = "app";
+    std::wstring title_text_;
+    std::wstring book_title_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
     std::queue<std::function<void()>> queue_;

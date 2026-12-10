@@ -958,6 +958,27 @@ int main()
                 "the WebView2-drawn title bar is a saved shell choice");
         rejects([&] { dr::patch_settings(defaults, {{"application", {{"shell", "electron"}}}}); },
                 "title bar shells are limited to the built-in ones");
+        require(defaults["application"]["titleMode"] == "app" && defaults["application"]["titleText"] == "",
+                "the window title defaults to the plain DR Reader");
+        {
+            const auto titled = dr::patch_settings(
+                defaults, {{"application", {{"titleMode", "custom"}, {"titleText", "我的书房 · 夜读"}}}});
+            require(titled["application"]["titleMode"] == "custom" &&
+                        titled["application"]["titleText"] == "我的书房 · 夜读",
+                    "a custom window title is saved");
+            require(dr::patch_settings(defaults, {{"application", {{"titleMode", "book"}}}})["application"]["titleMode"] == "book",
+                    "the book-title window title is a saved choice");
+            require(dr::normalize_settings({{"application", {{"theme", "dark"}}}})["application"]["titleMode"] == "app",
+                    "settings saved before the title option default to DR Reader");
+        }
+        rejects([&] { dr::patch_settings(defaults, {{"application", {{"titleMode", "path"}}}}); },
+                "window title modes are limited to the built-in ones");
+        rejects([&] { dr::patch_settings(defaults, {{"application", {{"titleText", "a\nb"}}}}); },
+                "a custom window title cannot contain line breaks");
+        rejects([&] { dr::patch_settings(defaults, {{"application", {{"titleText", std::string(257, 'x')}}}}); },
+                "a custom window title is limited in length");
+        rejects([&] { dr::patch_settings(defaults, {{"application", {{"titleText", 3}}}}); },
+                "a custom window title must be text");
         auto dictionary = dr::patch_settings(
             defaults,
             {{"application",

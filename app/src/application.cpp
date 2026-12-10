@@ -247,6 +247,18 @@ void Application::apply_settings(const Json &s)
     window_.set_theme(app.value("theme", std::string("light")));
     webview_.set_theme(window_.resolved_theme());
     if (page_ready_) webview_.set_background(window_.background());
+    title_mode_ = app.value("titleMode", std::string("app"));
+    title_text_ = widen(app.value("titleText", std::string()));
+    update_title();
+}
+void Application::update_title()
+{
+    std::wstring title = L"DR Reader";
+    if (title_mode_ == "book" && !book_title_.empty())
+        title = short_title(book_title_) + L" — DR Reader";
+    else if (title_mode_ == "custom" && title_text_.find_first_not_of(L" \t　") != std::wstring::npos)
+        title = title_text_;
+    if (title != window_.title()) window_.set_title(title);
 }
 void Application::release_cursor()
 {
@@ -566,7 +578,12 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
                     auto book = library_.get(params.at("id"));
                     result = book;
                     window_.post([this, title = book.at("title").get<std::string>()]
-                                 { window_.set_title(short_title(widen(title)) + L" — DR Reader"); });
+                                 { book_title_ = widen(title); update_title(); });
+                }
+                else if (method == "book.close")
+                {
+                    window_.post([this] { book_title_.clear(); update_title(); });
+                    result = true;
                 }
                 else if (method == "position")
                     result = library_.save_position(params.at("id"), params.at("position"));
@@ -835,6 +852,9 @@ int Application::run(HINSTANCE instance)
                          settings["window"]["heightRatio"].get<double>(),
                          settings["application"].value("theme", std::string("light"))))
         return 1;
+    title_mode_ = settings["application"].value("titleMode", std::string("app"));
+    title_text_ = widen(settings["application"].value("titleText", std::string()));
+    update_title();
     window_.on_resize = [this] { webview_.resize(window_.content_bounds()); };
     // Alt+Enter hides or restores the title bar; fullscreen stays on F11 and the toolbar.
     window_.on_toggle_borderless = [this] {

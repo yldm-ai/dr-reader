@@ -499,6 +499,8 @@ async function importBooks(dropped?: File[]) {
 
 async function returnLibrary() {
   await reader.close();
+  // The window title shows the book only while it is open (application setting 窗口标题).
+  call("book.close").catch(() => {});
   $("reader-view").hidden = true;
   document.querySelector<HTMLElement>(".sidebar")!.hidden = false;
   $("library-view").hidden = false;

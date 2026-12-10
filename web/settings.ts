@@ -10,7 +10,7 @@ import { OverlayScrollbar } from './scrollbar.ts';
 import { fontChoices } from './fonts.ts';
 import { APP_VERSION } from './version.ts';
 import { PDF_UNDERLINE_OFFSET, UNDERLINE_OFFSET, UNDERLINE_OFFSET_MAX, pdfUnderlineOffset, underlineOffset } from './annotations.ts';
-import type { AgentChoice, AgentId, AgentModelInfo, ApplicationSettings, Bootstrap, Dictionary, SelectionAction, Settings, SettingsPatch } from './types.ts';
+import type { AgentChoice, AgentId, AgentModelInfo, ApplicationSettings, Book, Bootstrap, Dictionary, SelectionAction, Settings, SettingsPatch } from './types.ts';
 export { fontStack } from './fonts.ts';
 
 type Group = keyof SettingsPatch;
@@ -70,11 +70,22 @@ export class SettingsPanel {
  agentModels=new Map<AgentId,{models?:AgentModelInfo[];error?:string;loading?:boolean}>();
  /** 其他… is chosen in that list and its value is being typed. */
  customChoice={model:false,effort:false};
+ /**
+  * The library after 书库 changed it, with the books just added; returns the books that could
+  * not be read after all (PDFs pdf.js cannot open), which are taken out again.
+  */
+ onBooks?:(books:Book[],added:Book[])=>Promise<string[]>;
+ /** The book open in the reader, which 整理书库 leaves alone. */
+ openBookId?:()=>string|undefined;
+ /** A refresh or tidy-up of the library folder is running. */
+ libraryBusy=false;
+ /** The books 整理书库 found and asks to remove. */
+ tidyIds:string[]=[];
 
  constructor(onChange:(value:Settings)=>void){this.onChange=onChange;
  // Application settings: a draggable modal with a caption bar (as in DR Dict's settings), vertical
  // tabs on the left and one group at a time on the right, each a ruled heading over borderless rows.
- const groups=[['appearance',icon('palette'),'外观'],['selection',icon('highlighter'),'选词与查词'],['marks',icon('underline'),'标注'],['agent',icon('agent','fluent'),'AI 助读'],['about',icon('info'),'关于']];
+ const groups=[['appearance',icon('palette'),'外观'],['library',icon('library'),'书库'],['selection',icon('highlighter'),'选词与查词'],['marks',icon('underline'),'标注'],['agent',icon('agent','fluent'),'AI 助读'],['about',icon('info'),'关于']];
  const group=(id:string,title:string,rows:string)=>`<section id="app-section-${id}" class="app-section" role="tabpanel" aria-labelledby="app-tab-${id}" hidden><h2 id="app-section-${id}-title">${title}</h2>${rows}</section>`;
  const label=(text:string,hint='',id='')=>`<span class="app-row-label"${id?` id="${id}"`:''}>${text}${hint?`<small>${hint}</small>`:''}</span>`;
  const application=group('appearance','外观',`<div class="app-row app-row-stack">${label('界面主题','书库、工具栏和设置的配色；阅读页面在阅读设置中单独选择')}${themes('application',[['light','明亮'],['dark','黑暗'],['sepia','纸张'],['system','跟随系统']])}</div>
@@ -84,6 +95,13 @@ export class SettingsPanel {
  <div class="app-row">${label('窗口标题栏','Direct2D 与 WebView2 为自绘标题栏，高度随系统指标与 DPI 变化','shell-label')}<div class="segmented" role="radiogroup" aria-labelledby="shell-label"><label><input type="radio" name="shell" value="mica"><span>系统云母</span></label><label><input type="radio" name="shell" value="direct2d"><span>Direct2D</span></label><label><input type="radio" name="shell" value="webview2"><span>WebView2</span></label></div></div>
  <div class="app-row">${label('窗口标题','标题栏与任务栏显示的文字；选择当前书名时，回到书库显示 DR Reader','title-mode-label')}<div class="segmented" role="radiogroup" aria-labelledby="title-mode-label"><label><input type="radio" name="title-mode" value="app"><span>DR Reader</span></label><label><input type="radio" name="title-mode" value="book"><span>当前书名</span></label><label><input type="radio" name="title-mode" value="custom"><span>自定义</span></label></div></div>
  <div id="app-title-text-row" class="app-row" hidden>${label('自定义标题','留空时显示 DR Reader','app-title-text-label')}<input id="app-title-text" class="app-text-input" maxlength="64" spellcheck="false" autocomplete="off" placeholder="DR Reader" aria-labelledby="app-title-text-label"></div>`)
+ // 书库: a folder whose book files a refresh adds, kept where they are (Library::folder_scan).
+ +group('library','书库',`<div class="app-row app-row-stack">${label('书库文件夹','文件夹及子文件夹中的 EPUB、PDF、MOBI、AZW3 会加入书库，文件保留在原处')}<div class="library-folder"><code id="library-folder-path" class="storage-path"></code><button id="library-folder-pick" type="button" class="app-button">选择文件夹</button></div></div>
+ <div class="app-row">${label('刷新书库','加入文件夹中新放入的书；按文件的完整路径识别，导入过的文件会跳过')}<button id="library-refresh" type="button" class="app-button">${icon('refresh')}刷新</button></div>
+ <div class="app-row">${label('整理书库','找出文件已从磁盘删除的书，确认后从书库移除')}<button id="library-tidy" type="button" class="app-button">整理</button></div>
+ <div id="library-tidy-review" class="app-row app-row-stack" hidden><p id="library-tidy-summary" class="library-tidy-summary"></p><ul id="library-tidy-list" class="library-tidy-list"></ul><div class="form-actions"><button id="library-tidy-cancel" type="button" class="text-button">取消</button><button id="library-tidy-confirm" type="button" class="primary"></button></div></div>
+ <p id="library-status" class="setting-note library-status" role="status" aria-live="polite" hidden></p>
+ <p class="setting-note">在书库中删除的书，刷新时不会再加入。书在文件夹内移动或改名后，刷新会认出是同一本书，整理时阅读进度和笔记跟随到新位置。文件夹所在的磁盘未连接时，整理会保留其中的书。通过「添加电子书」或拖放导入的书不受整理影响。</p>`)
  +group('selection','选词与查词',`<div class="app-row app-row-stack">${label('选中文字后的菜单','只显示你常用的操作')}<div class="action-options">${[['highlight','高亮'],['underline','下划线'],['note','记笔记'],['copy','复制文字'],['search','书内搜索'],['drDict','DR Dict 查词典'],['dictionary','跳转查词'],['ask','问 AI']].map(([key,text])=>`<label><input type="checkbox" data-selection-action="${key}">${text}</label>`).join('')}</div></div>
  <div class="app-row app-row-stack">${label('查词网站','点击时通过默认浏览器打开；使用 {text} 表示选中的文字，支持 HTTP / HTTPS')}<div id="dictionary-list"></div><form id="dictionary-form" class="dictionary-form"><input id="dictionary-name" maxlength="32" placeholder="名称，例如：我的词典" aria-label="查词网站名称" required><input id="dictionary-url" type="url" maxlength="2048" placeholder="https://example.com/search?q={text}" aria-label="查词地址模板" required><div class="form-actions"><button id="dictionary-cancel" type="button" class="text-button" hidden>取消编辑</button><button type="submit" class="primary" id="dictionary-submit">添加网站</button></div><p id="dictionary-error" class="inline-error" role="alert" hidden></p></form></div>`)
  // Underline distance, one row per kind of book: EPUB/Kindle chapters are laid-out HTML (CSS
@@ -160,6 +178,11 @@ export class SettingsPanel {
  // dropdown reopens on "保持现状" instead of contradicting the individual switches below it.
  this.selectControls.set('immersive',new SelectControl($<HTMLSelectElement>('setting-immersive')));
  $('setting-immersive').onchange=()=>this.applyImmersive($<HTMLSelectElement>('setting-immersive').value);
+ $('library-folder-pick').onclick=()=>void this.pickLibraryFolder();
+ $('library-refresh').onclick=()=>void this.refreshLibrary();
+ $('library-tidy').onclick=()=>void this.reviewTidy();
+ $('library-tidy-cancel').onclick=()=>this.closeTidy();
+ $('library-tidy-confirm').onclick=()=>void this.confirmTidy();
  $<HTMLFormElement>('dictionary-form').onsubmit=e=>{e.preventDefault();this.saveDictionary();};$('dictionary-cancel').onclick=()=>this.clearDictionary();$('reset-reading').onclick=()=>this.update('reading',structuredClone(this.defaults!.reading));
  }
  configure(data:Bootstrap){this.value=structuredClone(data.settings);this.confirmed=structuredClone(data.settings);this.defaults=data.defaults;$('data-path').textContent=data.dataPath;this.fonts=data.fonts||[];this.selectControls.get('fontFamily')!.setChoices(fontChoices(this.fonts,this.value.reading.fontFamily));this.sync();this.onChange(this.value);}
@@ -197,7 +220,56 @@ export class SettingsPanel {
  get applicationOpen():boolean{return dialogElement('application-settings').open;}
  sync(){if(!this.value)return;const a=this.value.application,r=this.value.reading as unknown as Values;const settings=this.value as unknown as Record<Group,Values>;
  // Texture samples are drawn on the current reading paper, as the page will show them.
- const paper=readingPalette(String(r.theme));document.querySelectorAll<HTMLButtonElement>('[data-setting-background]').forEach(b=>{b.setAttribute('aria-checked',String((r.background??'plain')===b.dataset.settingBackground));const sample=b.querySelector<HTMLElement>('.theme-texture-sample')!;sample.style.backgroundColor=paper.paper;sample.style.backgroundImage=backgroundImage(b.dataset.settingBackground,paper.dark,2.2);sample.style.setProperty('--swatch-text',paper.text);});document.querySelectorAll<HTMLButtonElement>('[data-setting-theme]').forEach(b=>{b.classList.toggle('selected',settings[b.dataset.settingTheme as Group].theme===b.dataset.value);const palette=readingPalette(b.dataset.value!);b.style.backgroundColor=palette.paper;b.style.color=palette.text;});document.querySelectorAll<HTMLInputElement>('[name=shell]').forEach(b=>b.checked=b.value===a.shell);const titleMode=a.titleMode??'app';document.querySelectorAll<HTMLInputElement>('[name=title-mode]').forEach(b=>b.checked=b.value===titleMode);$('app-title-text-row').hidden=titleMode!=='custom';if(document.activeElement!==input('app-title-text'))input('app-title-text').value=a.titleText??'';input('app-animations').checked=a.animations;$<HTMLSelectElement>('app-book-opening').value=a.bookOpeningAnimation||'circles';input('app-book-opening-enabled').checked=a.bookOpeningEnabled??a.animations??true;$<HTMLSelectElement>('app-book-opening').disabled=!input('app-book-opening-enabled').checked;$<HTMLButtonElement>('app-book-opening-trigger').disabled=!input('app-book-opening-enabled').checked;if(!input('app-book-opening-enabled').checked)this.selectControls.get('bookOpeningAnimation')!.close(false);document.querySelectorAll<HTMLInputElement>('[data-selection-action]').forEach(i=>i.checked=a.selectionActions[i.dataset.selectionAction as SelectionAction]);for(const [id,,,key] of underlineOffsets){const field=input(`app-${id}`);if(document.activeElement!==field)field.value=String(key==='underlineOffset'?underlineOffset(a):pdfUnderlineOffset(a));}for(const control of document.querySelectorAll<ReadingControl>('[data-reading]')){const key=control.dataset.reading!;if(control instanceof HTMLInputElement&&control.type==='checkbox')control.checked=Boolean(r[key]);else if(control instanceof HTMLInputElement&&control.type==='radio')control.checked=String(r[key])===control.value;else if(control.tagName==='SELECT'||document.activeElement!==control||control.id.startsWith('number-'))control.value=String(r[key]);}const reading=this.value.reading;input('setting-autoHideProgress').disabled=reading.showProgress===false&&(reading.showBookPages===false||reading.mode!=='paged');input('setting-width').disabled=Boolean(reading.fullWidth);input('number-width').disabled=Boolean(reading.fullWidth);const double=reading.mode==='paged'&&reading.layout==='double',effect=double?reading.doubleAnimation:reading.animation,turning=String(effect).startsWith('turn');$('setting-animation').closest<HTMLElement>('.setting-row')!.hidden=double;$('setting-doubleAnimation').closest<HTMLElement>('.setting-row')!.hidden=!double;document.querySelectorAll<HTMLInputElement>('[name=setting-layout]').forEach(i=>i.disabled=reading.mode!=='paged');for(const [key,off] of [['animationDuration',turning||effect==='none'],['turnDuration',!turning]] as const){input(`setting-${key}`).disabled=off;input(`number-${key}`).disabled=off;}for(const control of this.selectControls.values())control.sync();for(const range of document.querySelectorAll<HTMLInputElement>('.settings-body input[type=range]'))range.style.setProperty('--fill',`${(Number(range.value)-Number(range.min))/(Number(range.max)-Number(range.min))*100}%`);this.syncAgent();this.renderDictionaries();}
+ const paper=readingPalette(String(r.theme));document.querySelectorAll<HTMLButtonElement>('[data-setting-background]').forEach(b=>{b.setAttribute('aria-checked',String((r.background??'plain')===b.dataset.settingBackground));const sample=b.querySelector<HTMLElement>('.theme-texture-sample')!;sample.style.backgroundColor=paper.paper;sample.style.backgroundImage=backgroundImage(b.dataset.settingBackground,paper.dark,2.2);sample.style.setProperty('--swatch-text',paper.text);});document.querySelectorAll<HTMLButtonElement>('[data-setting-theme]').forEach(b=>{b.classList.toggle('selected',settings[b.dataset.settingTheme as Group].theme===b.dataset.value);const palette=readingPalette(b.dataset.value!);b.style.backgroundColor=palette.paper;b.style.color=palette.text;});document.querySelectorAll<HTMLInputElement>('[name=shell]').forEach(b=>b.checked=b.value===a.shell);const titleMode=a.titleMode??'app';document.querySelectorAll<HTMLInputElement>('[name=title-mode]').forEach(b=>b.checked=b.value===titleMode);$('app-title-text-row').hidden=titleMode!=='custom';if(document.activeElement!==input('app-title-text'))input('app-title-text').value=a.titleText??'';input('app-animations').checked=a.animations;$<HTMLSelectElement>('app-book-opening').value=a.bookOpeningAnimation||'circles';input('app-book-opening-enabled').checked=a.bookOpeningEnabled??a.animations??true;$<HTMLSelectElement>('app-book-opening').disabled=!input('app-book-opening-enabled').checked;$<HTMLButtonElement>('app-book-opening-trigger').disabled=!input('app-book-opening-enabled').checked;if(!input('app-book-opening-enabled').checked)this.selectControls.get('bookOpeningAnimation')!.close(false);document.querySelectorAll<HTMLInputElement>('[data-selection-action]').forEach(i=>i.checked=a.selectionActions[i.dataset.selectionAction as SelectionAction]);for(const [id,,,key] of underlineOffsets){const field=input(`app-${id}`);if(document.activeElement!==field)field.value=String(key==='underlineOffset'?underlineOffset(a):pdfUnderlineOffset(a));}for(const control of document.querySelectorAll<ReadingControl>('[data-reading]')){const key=control.dataset.reading!;if(control instanceof HTMLInputElement&&control.type==='checkbox')control.checked=Boolean(r[key]);else if(control instanceof HTMLInputElement&&control.type==='radio')control.checked=String(r[key])===control.value;else if(control.tagName==='SELECT'||document.activeElement!==control||control.id.startsWith('number-'))control.value=String(r[key]);}const reading=this.value.reading;input('setting-autoHideProgress').disabled=reading.showProgress===false&&(reading.showBookPages===false||reading.mode!=='paged');input('setting-width').disabled=Boolean(reading.fullWidth);input('number-width').disabled=Boolean(reading.fullWidth);const double=reading.mode==='paged'&&reading.layout==='double',effect=double?reading.doubleAnimation:reading.animation,turning=String(effect).startsWith('turn');$('setting-animation').closest<HTMLElement>('.setting-row')!.hidden=double;$('setting-doubleAnimation').closest<HTMLElement>('.setting-row')!.hidden=!double;document.querySelectorAll<HTMLInputElement>('[name=setting-layout]').forEach(i=>i.disabled=reading.mode!=='paged');for(const [key,off] of [['animationDuration',turning||effect==='none'],['turnDuration',!turning]] as const){input(`setting-${key}`).disabled=off;input(`number-${key}`).disabled=off;}for(const control of this.selectControls.values())control.sync();for(const range of document.querySelectorAll<HTMLInputElement>('.settings-body input[type=range]'))range.style.setProperty('--fill',`${(Number(range.value)-Number(range.min))/(Number(range.max)-Number(range.min))*100}%`);this.syncAgent();this.syncLibrary();this.renderDictionaries();}
+ /** The chosen folder, and which of 选择文件夹 / 刷新 / 整理 can run now. */
+ syncLibrary(){const folder=this.value?.application.libraryFolder??'';const path=$('library-folder-path');path.textContent=folder||'尚未选择文件夹';path.classList.toggle('empty',!folder);
+ $<HTMLButtonElement>('library-folder-pick').disabled=this.libraryBusy;$<HTMLButtonElement>('library-refresh').disabled=this.libraryBusy||!folder;$<HTMLButtonElement>('library-tidy').disabled=this.libraryBusy;$<HTMLButtonElement>('library-tidy-confirm').disabled=this.libraryBusy;}
+ setLibraryBusy(busy:boolean){this.libraryBusy=busy;this.syncLibrary();}
+ libraryStatus(text:string){const status=$('library-status');status.textContent=text;status.hidden=!text;}
+ /** Picks the library folder, saves it at once and refreshes from it. */
+ async pickLibraryFolder(){if(this.libraryBusy)return;this.closeTidy();
+ try{const result=await call<Settings|{cancelled:true}>('library.folder.pick',{current:this.value?.application.libraryFolder??''});if('cancelled' in result)return;
+ // Only the folder comes from the reply; other changes still waiting to be saved stay as they are.
+ this.confirmed=result;this.value={...this.value!,application:{...this.value!.application,libraryFolder:result.application.libraryFolder}};this.sync();this.onChange(this.value);}
+ catch(error){toast(errorMessage(error),'error');return;}
+ await this.refreshLibrary();}
+ /** 刷新书库: adds the folder's book files that are not known yet, one call per file. */
+ async refreshLibrary(){if(this.libraryBusy||!this.value?.application.libraryFolder)return;this.closeTidy();this.setLibraryBusy(true);
+ const name=(path:string)=>path.split(/[\\/]/).pop()||path;
+ try{this.libraryStatus('正在查找新的电子书…');
+ const scan=await call<{pending:string[];skipped:number}>('library.scan');
+ const added:Book[]=[],errors:string[]=[];let same=0;
+ for(const [index,path] of scan.pending.entries()){this.libraryStatus(`正在导入 ${index+1} / ${scan.pending.length}：${name(path)}`);
+ try{const result=await call<{book:Book;created:boolean}>('library.add',{path});if(result.created)added.push(result.book);else same++;}
+ catch(error){errors.push(`${name(path)}：${errorMessage(error)}`);}}
+ if(added.some(book=>book.format==='PDF'))this.libraryStatus('正在读取新加入的 PDF…');
+ const unread=await this.onBooks?.(await call<Book[]>('list'),added)??[];errors.push(...unread);
+ const count=added.length-unread.length;
+ const parts=[count?`加入 ${count} 本新书`:'没有发现新的电子书'];if(same)parts.push(`${same} 个文件与书库中已有的书相同`);if(scan.skipped)parts.push(`跳过 ${scan.skipped} 个已导入的文件`);if(errors.length)parts.push(`${errors.length} 个文件未能导入`);
+ this.libraryStatus(`刷新完成：${parts.join('，')}`);
+ if(errors.length)toast(`以下文件未能导入：\n${errors.join('\n')}`,'error');else toast(count?`已加入 ${count} 本新书`:'书库已是最新','success');}
+ catch(error){this.libraryStatus('');toast(errorMessage(error),'error');}
+ finally{this.setLibraryBusy(false);}}
+ /** 整理书库, first step: lists the folder books whose file is gone and asks before removing them. */
+ async reviewTidy(){if(this.libraryBusy)return;this.closeTidy();this.setLibraryBusy(true);
+ try{this.libraryStatus('正在检查书库…');
+ const result=await call<{books:{id:string;title:string;path:string}[]}>('library.tidy');
+ const open=this.openBookId?.(),books=result.books.filter(book=>book.id!==open),kept=result.books.length-books.length;
+ if(!books.length){this.libraryStatus(kept?'正在阅读的书文件已不存在，关闭这本书后再整理':'书库很整齐：没有文件已被删除的书');return;}
+ this.libraryStatus('');this.tidyIds=books.map(book=>book.id);
+ $('library-tidy-summary').textContent=`以下 ${books.length} 本书的文件已不存在。移除后，它们的阅读进度、书签、笔记和 AI 对话也会一并删除。${kept?'正在阅读的书不会移除。':''}`;
+ $('library-tidy-list').innerHTML=books.map(book=>`<li><span>${escape(book.title||'未命名')}</span><small>${escape(book.path)}</small></li>`).join('');
+ $('library-tidy-confirm').textContent=`移除 ${books.length} 本`;$('library-tidy-review').hidden=false;}
+ catch(error){this.libraryStatus('');toast(errorMessage(error),'error');}
+ finally{this.setLibraryBusy(false);}}
+ closeTidy(){this.tidyIds=[];$('library-tidy-review').hidden=true;}
+ async confirmTidy(){if(this.libraryBusy||!this.tidyIds.length)return;const ids=this.tidyIds;this.setLibraryBusy(true);
+ try{const result=await call<{removed:string[];errors:{id:string;message:string}[];library:Book[]}>('library.tidy',{ids});
+ this.closeTidy();await this.onBooks?.(result.library,[]);
+ this.libraryStatus(`整理完成：从书库移除了 ${result.removed.length} 本书`);
+ if(result.errors.length)toast(`${result.errors.length} 本未能移除\n${result.errors.map(error=>error.message).join('\n')}`,'error');else toast(`已移除 ${result.removed.length} 本书`,'success');}
+ catch(error){toast(errorMessage(error),'error');}
+ finally{this.setLibraryBusy(false);}}
  /**
   * Model and reasoning effort belong to the chosen CLI. Each list offers the default, what the CLI
   * reports, a saved value it did not report, and 其他… for typing one. Efforts follow the chosen

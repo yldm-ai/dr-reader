@@ -67,6 +67,8 @@ export interface ApplicationSettings {
   bookOpeningEnabled?: boolean;
   bookOpeningAnimation?: BookOpeningAnimation;
   librarySort?: LibrarySort;
+  /** 书库文件夹: 刷新书库 adds its new book files; empty when none is chosen. */
+  libraryFolder?: string;
   selectionActions: Record<SelectionAction, boolean>;
   dictionaries: Dictionary[];
   highlightColors?: string[];

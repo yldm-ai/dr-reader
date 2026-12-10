@@ -19,6 +19,11 @@ export interface Fixture extends Bootstrap {
   agentModelsError?: Record<string, string>;
   /** Saved AI conversations, like the reading database, keyed by conversation id. */
   conversations?: Record<string, { id: string; bookId: string; title: string; createdAt: number; updatedAt: number; messages: unknown[] }>;
+  /** 设置 → 书库: the folder the picker returns, its new files, known files and books whose file is gone. */
+  libraryPick?: string;
+  libraryPending?: string[];
+  librarySkipped?: number;
+  libraryGone?: { id: string; title: string; path: string }[];
 }
 export interface HostRequest { method: string; params: any; files?: string[] }
 
@@ -176,6 +181,32 @@ export function installNativeMock(data: Fixture = bootstrapFixture()) {
         result = structuredClone(store[params.session.id]);
       }
       if (method === 'conversation.delete') { delete store[params.session]; result = true; }
+    }
+    // 设置 → 书库, as Library::folder_scan / folder_add / folder_tidy answer.
+    if (method === 'library.folder.pick') {
+      if (data.libraryPick) data.settings.application.libraryFolder = data.libraryPick;
+      result = data.libraryPick ? structuredClone(data.settings) : { cancelled: true };
+    }
+    if (method === 'library.scan') {
+      result = { pending: data.libraryPending || [], skipped: data.librarySkipped || 0 };
+      data.librarySkipped = (data.librarySkipped || 0) + (data.libraryPending || []).length;
+      data.libraryPending = [];
+    }
+    if (method === 'library.add') {
+      const title = String(params.path).split(/[\\/]/).pop()!.replace(/\.[^.]+$/, '');
+      const book = { ...structuredClone(data.books[0]), id: `folder-${data.books.length}`, title, source: params.path, lastRead: 0, progress: 0 } as Book;
+      data.books.push(book);
+      result = { book: structuredClone(book), created: true };
+    }
+    if (method === 'list') result = structuredClone(data.books);
+    if (method === 'library.tidy') {
+      const gone = data.libraryGone || [];
+      if (params?.ids) {
+        const removed = gone.filter(book => params.ids.includes(book.id)).map(book => book.id);
+        data.books = data.books.filter(book => !removed.includes(book.id));
+        data.libraryGone = gone.filter(book => !removed.includes(book.id));
+        result = { removed, errors: [], library: structuredClone(data.books) };
+      } else result = { books: structuredClone(gone) };
     }
     if (method === 'agent.cancel') reply({ event: 'agent', request: params.request, type: 'error', text: '已停止回答' });
     if (method === 'settings') {

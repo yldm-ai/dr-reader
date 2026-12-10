@@ -497,6 +497,23 @@ async function importBooks(dropped?: File[]) {
   }
 }
 
+// 设置 → 书库: a refresh of the library folder adds books, 整理书库 removes some.
+settingsPanel.openBookId = () => reader.book?.id;
+settingsPanel.onBooks = async (list, added) => {
+  books = list;
+  const present = new Set(list.map(book => book.id));
+  selectedIds.forEach(id => { if (!present.has(id)) selectedIds.delete(id); });
+  if (author && !books.some(item => item.author === author)) {
+    author = "";
+    setNavigation();
+  }
+  render();
+  const unread = await indexPdfs(books.filter(book => added.some(item => item.id === book.id)), true);
+  busy(false);
+  render();
+  return unread;
+};
+
 async function returnLibrary() {
   await reader.close();
   // The window title shows the book only while it is open (application setting 窗口标题).

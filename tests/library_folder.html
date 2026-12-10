@@ -1,0 +1,78 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Library folder settings</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+import { bootstrapFixture } from './frontend-fixtures.ts';
+const output = document.getElementById('result');
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async (predicate, what) => {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error(`Timed out waiting for ${what}`);
+};
+try {
+  const fixture = bootstrapFixture();
+  fixture.libraryPick = 'D:\\电子书\\书库';
+  fixture.libraryPending = ['D:\\电子书\\书库\\新书一.epub', 'D:\\电子书\\书库\\小说\\新书二.epub'];
+  fixture.librarySkipped = 3;
+  const bundled = await (await fetch('../dist/index.html')).text();
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:1200px;height:800px';
+  const mock = `<script type="module">import { installNativeMock } from '/tests/frontend-fixtures.ts';window.nativeProbe=installNativeMock(${JSON.stringify(fixture)});<\/script>`;
+  frame.srcdoc = bundled.replace('<head>', `<head><base href="${location.origin}/dist/">${mock}`);
+  document.body.append(frame);
+  await until(() => frame.contentDocument?.querySelector('.book-card') && !frame.contentDocument.body.classList.contains('booting'), 'library');
+  const win = frame.contentWindow, doc = frame.contentDocument;
+  const $ = id => doc.getElementById(id);
+  const calls = method => win.nativeProbe.requests.filter(request => request.method === method);
+  const status = () => $('library-status').hidden ? '' : $('library-status').textContent;
+
+  // 书库 is its own settings tab, right after 外观.
+  $('open-settings').click();
+  const tabs = [...doc.querySelectorAll('.app-settings-tab')].map(tab => tab.textContent.trim());
+  check(tabs[1] === '书库', `书库 tab follows 外观: ${tabs.join(',')}`);
+  $('app-tab-library').click();
+  check(!$('app-section-library').hidden, 'the 书库 section shows');
+  check($('library-folder-path').textContent === '尚未选择文件夹', 'no folder at first');
+  check($('library-refresh').disabled && !$('library-tidy').disabled, 'refresh waits for a folder');
+
+  // Choosing a folder saves it and refreshes from it at once, one add per new file.
+  $('library-folder-pick').click();
+  await until(() => calls('library.add').length === 2 && /刷新完成/.test(status()), 'the first refresh');
+  check($('library-folder-path').textContent === 'D:\\电子书\\书库', 'the chosen folder shows');
+  check(calls('library.folder.pick')[0].params.current === '', 'the picker starts without a folder');
+  check(calls('library.add').map(call => call.params.path).join('|') === fixture.libraryPending.join('|'), 'each new file is added by its path');
+  check(status().includes('加入 2 本新书') && status().includes('跳过 3 个已导入的文件'), `the result is reported: ${status()}`);
+  check(doc.querySelectorAll('.book-card').length === 3, 'the library shows the new books');
+  check(!$('library-refresh').disabled, 'refresh is available again');
+
+  // A second refresh finds nothing new.
+  $('library-refresh').click();
+  await until(() => calls('library.scan').length === 2 && /刷新完成/.test(status()) && !$('library-refresh').disabled, 'the second refresh');
+  check(status().includes('没有发现新的电子书') && calls('library.add').length === 2, `nothing is imported twice: ${status()}`);
+
+  // 整理书库 lists the books whose file is gone and removes them only after confirming.
+  win.nativeProbe.data.libraryGone = [{ id: 'folder-1', title: '新书一', path: 'D:\\电子书\\书库\\新书一.epub' }];
+  $('library-tidy').click();
+  await until(() => !$('library-tidy-review').hidden, 'the tidy-up review');
+  check($('library-tidy-list').textContent.includes('新书一') && $('library-tidy-confirm').textContent === '移除 1 本', 'the review names the book');
+  check(calls('library.tidy').every(call => !call.params.ids), 'reviewing removes nothing');
+  $('library-tidy-cancel').click();
+  check($('library-tidy-review').hidden && doc.querySelectorAll('.book-card').length === 3, 'cancel keeps every book');
+  $('library-tidy').click();
+  await until(() => !$('library-tidy-review').hidden, 'the review again');
+  $('library-tidy-confirm').click();
+  await until(() => /整理完成/.test(status()), 'the tidy-up');
+  check(JSON.stringify(calls('library.tidy').at(-1).params.ids) === '["folder-1"]', 'only the listed book is removed');
+  check(doc.querySelectorAll('.book-card').length === 2 && $('library-tidy-review').hidden, 'the library drops the removed book');
+  $('library-tidy').click();
+  await until(() => /很整齐/.test(status()), 'a clean library');
+
+  document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS library folder settings';
+} catch (error) {
+  document.documentElement.dataset.result = 'fail'; output.textContent = error.stack;
+}
+</script>

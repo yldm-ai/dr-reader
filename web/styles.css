@@ -2854,6 +2854,23 @@ body[data-animations="false"] .app-settings-indicator { transition: none; }
 .app-settings .select-trigger, .settings-dialog .select-trigger { min-height: 32px; padding: 4px 6px 4px 10px; border-radius: 6px; background: var(--surface); box-shadow: none; }
 .app-settings .select-trigger > .ui-icon, .settings-dialog .select-trigger > .ui-icon { width: 18px; height: 18px; }
 .app-row.about { justify-content: flex-start; gap: 12px; }
+/* 书库: the folder path beside its picker, plain outlined buttons and the tidy-up review list. */
+.app-button {
+  display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; height: 32px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text);
+  font-size: var(--text-body); white-space: nowrap; transition: background 120ms var(--ease-ui);
+}
+.app-button:hover:not(:disabled) { background: var(--hover); }
+.app-button :is(svg, .ui-icon) { width: 16px; height: 16px; }
+.library-folder { display: flex; align-items: center; gap: 8px; }
+.library-folder .storage-path { flex: 1; min-width: 0; }
+.storage-path.empty { font-family: inherit; }
+.library-status { margin: 4px 0 0; color: var(--text); }
+.library-tidy-summary { margin: 0; color: var(--text); font-size: var(--text-body); line-height: 1.6; }
+.library-tidy-list { max-height: 220px; margin: 0; padding: 0; overflow: auto; list-style: none; border-top: 1px solid var(--border); }
+.library-tidy-list li { display: flex; flex-direction: column; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: var(--text-body); }
+.library-tidy-list small { color: var(--muted); font-size: var(--text-caption); overflow-wrap: anywhere; }
+#library-tidy-review .form-actions .primary, #library-tidy-review .form-actions .text-button { height: 32px; }
 .storage-path {
   display: block;
   padding: 8px 10px;

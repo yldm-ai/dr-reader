@@ -8,6 +8,9 @@
 #include <vector>
 namespace dr
 {
+// The files the library imports: EPUB, PDF (dr::import_pdf) and Kindle books (MOBI / PRC / AZW /
+// AZW3, converted by dr::import_kindle).
+bool is_book_file(const fs::path &path);
 class Library
 {
   public:
@@ -17,6 +20,23 @@ class Library
     Json shelves() const;
     Json save_shelves(const Json &shelves);
     Json import_book(const fs::path &archive);
+    // 书库文件夹 (设置 → 书库). A book file is known by its absolute path (case-insensitive on
+    // Windows): a book the folder added keeps it as "source" in book.json, and folder-index.json
+    // lists the folder's files whose content was already in the library ("linked") and the
+    // folder books deleted in the app ("removed"), so a refresh leaves all of these alone.
+    //
+    // folder_scan lists the book files below `folder` that are not known yet, in path order:
+    // {"pending": [utf-8 paths], "skipped": n}. Empty files are left for a later refresh (a
+    // download still in progress), as calibre's gui2/auto_add.py Worker.auto_add does.
+    Json folder_scan(const fs::path &folder) const;
+    // Imports one file found by folder_scan: {"book", "created"}. A file that is not a book
+    // below `folder` is rejected.
+    Json folder_add(const fs::path &folder, const fs::path &file);
+    // 整理书库: the folder books whose file is gone, {"books": [{id, title, path}]}. Books on a
+    // folder that cannot be reached now (an unplugged drive) are kept. A book whose file moved
+    // within the folder, found by a refresh as a linked file, follows the file instead.
+    // With `remove`, deletes the listed ids that still qualify: {"removed": [ids], "errors"}.
+    Json folder_tidy(const Json *remove = nullptr);
     void remove_book(const std::string &id);
     // Deletes each library entry independently (original EPUB files are never touched):
     // {"deleted": [ids], "errors": [{"id", "message"}]}; one failure leaves the others deleted.
@@ -63,6 +83,10 @@ class Library
     fs::path root_;
     std::unique_ptr<AnnotationStore> annotations_;
     fs::path book_path(const std::string &id) const;
+    Json import_file(const fs::path &file, const Json &source, bool &created);
+    void delete_book(const std::string &id);
+    Json folder_index() const;
+    void save_folder_index(const Json &index) const;
     void store(const std::string &id, const Json &book) const;
     void retitle_bookmarks(const std::string &id, const Json &book) const;
 };

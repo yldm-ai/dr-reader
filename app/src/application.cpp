@@ -135,15 +135,7 @@ void lookup_in_dr_dict(HWND owner, const std::string &word, const std::optional<
 }
 // Matches the toolbar: titles past 20 characters (code points, not UTF-16 units) end in an ellipsis.
 std::wstring short_title(const std::wstring& title,size_t max=20){size_t count=0;for(size_t i=0;i<title.size();++i){if(IS_LOW_SURROGATE(title[i]))continue;if(count++==max)return title.substr(0,i)+L"…";}return title;}
-// The extensions the library imports: EPUB, PDF (dr::import_pdf) and Kindle books (converted by
-// dr::import_kindle).
-constexpr const wchar_t *book_extensions[] = {L".epub", L".pdf", L".mobi", L".prc", L".azw", L".azw3"};
-bool is_book(const fs::path &path)
-{
-    const auto ext = path.extension();
-    return std::any_of(std::begin(book_extensions), std::end(book_extensions),
-                       [&](const wchar_t *accepted) { return _wcsicmp(ext.c_str(), accepted) == 0; });
-}
+bool is_book(const fs::path &path) { return is_book_file(path); }
 // The books among files dropped from Explorer: book files as given, and the book files inside
 // dropped folders (recursively, in path order), as calibre's "add books from directories"
 // collects them (gui2/add.py, ebooks/metadata/meta.py find_books_in_directory). Other files
@@ -376,6 +368,35 @@ fs::path Application::pick_notes_import_path()
     CoTaskMemFree(path);
     return source;
 }
+// 设置 → 书库 → 选择文件夹; opens on the current folder when it still exists.
+fs::path Application::pick_library_folder(const fs::path &current)
+{
+    Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        throw std::runtime_error("无法打开文件夹选择窗口");
+    dialog->SetTitle(L"选择书库文件夹");
+    FILEOPENDIALOGOPTIONS options{};
+    if (FAILED(dialog->GetOptions(&options)) ||
+        FAILED(dialog->SetOptions((options & ~FOS_ALLOWMULTISELECT) | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST)))
+        throw std::runtime_error("无法配置文件夹选择窗口");
+    std::error_code error;
+    if (!current.empty() && fs::is_directory(current, error))
+    {
+        Microsoft::WRL::ComPtr<IShellItem> folder;
+        if (SUCCEEDED(SHCreateItemFromParsingName(current.c_str(), nullptr, IID_PPV_ARGS(&folder))))
+            dialog->SetFolder(folder.Get());
+    }
+    const auto result = dialog->Show(window_.handle());
+    if (result == HRESULT_FROM_WIN32(ERROR_CANCELLED)) return {};
+    if (FAILED(result)) throw std::runtime_error("文件夹选择失败");
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    PWSTR path = nullptr;
+    if (FAILED(dialog->GetResult(&item)) || FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)))
+        throw std::runtime_error("无法取得书库文件夹路径");
+    fs::path folder(path);
+    CoTaskMemFree(path);
+    return folder;
+}
 void Application::receive(const Json &request, std::vector<fs::path> dropped)
 {
     if (!request.is_object() || !request.contains("id") || !request["id"].is_number_unsigned() ||
@@ -480,15 +501,17 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
     }
     if(method=="copy"){try{copy_text(window_.handle(),params.at("text"));webview_.send({{"id",id},{"result",true}});}catch(const std::exception& e){webview_.send({{"id",id},{"error",e.what()}});}return;}
     std::vector<fs::path> files;
-    fs::path notes_file;
+    fs::path notes_file, library_folder;
     // Books dropped on the library: the paths come only from the File objects of the drop.
     if (method == "import.dropped") files = std::move(dropped);
-    if (method == "import" || method == "notes.import")
+    if (method == "import" || method == "notes.import" || method == "library.folder.pick")
     {
         try
         {
             if (method == "import") files = pick_books();
-            else notes_file = pick_notes_import_path();
+            else if (method == "notes.import") notes_file = pick_notes_import_path();
+            // The page passes the folder it shows, where the picker starts.
+            else library_folder = pick_library_folder(path8(params.value("current", std::string())));
         }
         catch (const std::exception &error)
         {
@@ -497,7 +520,7 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
         }
     }
     enqueue(
-        [this, id, method, params, files, notes_file]
+        [this, id, method, params, files, notes_file, library_folder]
         {
             try
             {
@@ -572,6 +595,28 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
                         }
                     }
                     result = {{"books", library_.list()}, {"errors", errors}, {"imported", imported}};
+                }
+                // 设置 → 书库: the folder is the saved setting, never a path from the page.
+                else if (method == "library.folder.pick")
+                {
+                    if (library_folder.empty()) result = {{"cancelled", true}};
+                    else
+                    {
+                        result = library_.save_settings({{"application", {{"libraryFolder", narrow(library_folder.native())}}}});
+                        window_.post([this, result] { apply_settings(result); });
+                    }
+                }
+                else if (method == "library.scan" || method == "library.add")
+                {
+                    const auto folder = path8(library_.settings()["application"].value("libraryFolder", std::string()));
+                    result = method == "library.scan" ? library_.folder_scan(folder)
+                                                      : library_.folder_add(folder, path8(params.at("path").get<std::string>()));
+                }
+                else if (method == "library.tidy")
+                {
+                    // Without ids this only lists the books that would go; with them it deletes those.
+                    result = params.contains("ids") ? library_.folder_tidy(&params.at("ids")) : library_.folder_tidy();
+                    if (params.contains("ids")) result["library"] = library_.list();
                 }
                 else if (method == "open")
                 {

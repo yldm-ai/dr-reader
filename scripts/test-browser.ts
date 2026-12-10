@@ -19,7 +19,7 @@ const port = (server.httpServer.address() as AddressInfo).port;
 // Same compositing switch as the app's WebView2 environment (app/src/webview.cpp).
 const browser = await chromium.launch({ executablePath: edge, headless: true, args: ['--disable-prefer-compositing-to-lcd-text'] });
 try {
-  for (const name of ['toc_motion', 'toc_anchors', 'reader_touchpad', 'library_context_actions', 'library_back_to_top', 'library_sort', 'library_file_drop', 'toc_hierarchy', 'icon_fallback', 'footer_auto_hide', 'notifications', 'settings_interactions', 'system_theme', 'reader_completion', 'shelves', 'reader_layout', 'reader_interactions', 'settings_controls', 'reader_motion', 'motion_reuse', 'page_images', 'book_opening', 'agent_chat', 'pdf_view', 'pdf_reader', 'pdf_motion', 'production_smoke', 'production_motion']) {
+  for (const name of ['toc_motion', 'toc_anchors', 'reader_touchpad', 'library_context_actions', 'library_back_to_top', 'library_sort', 'library_file_drop', 'library_folder', 'toc_hierarchy', 'icon_fallback', 'footer_auto_hide', 'notifications', 'settings_interactions', 'system_theme', 'reader_completion', 'shelves', 'reader_layout', 'reader_interactions', 'settings_controls', 'reader_motion', 'motion_reuse', 'page_images', 'book_opening', 'agent_chat', 'pdf_view', 'pdf_reader', 'pdf_motion', 'production_smoke', 'production_motion']) {
     if (process.env.DR_BROWSER_TEST && name !== process.env.DR_BROWSER_TEST) continue;
     const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
     const errors: string[] = [];
@@ -500,7 +500,7 @@ try {
         await capture('application-settings-dark.png');
         // Application settings: a caption bar over vertical tabs, each showing one group on its own.
         const shown = () => app.evaluate(() => [...document.querySelectorAll<HTMLElement>('.app-section')].filter(section => !section.hidden).map(section => section.id));
-        for (const section of ['selection', 'marks', 'agent', 'about', 'appearance']) {
+        for (const section of ['library', 'selection', 'marks', 'agent', 'about', 'appearance']) {
           await app.locator(`#app-tab-${section}`).click();
           const visible = await shown();
           if (visible.join() !== `app-section-${section}`) throw Error(`tab ${section} must show only its group: ${visible}`);
@@ -508,7 +508,7 @@ try {
         await app.locator('#app-tab-appearance').focus();
         await page.keyboard.press('ArrowDown');
         await page.keyboard.press('ArrowDown');
-        if ((await shown()).join() !== 'app-section-marks' || !await app.evaluate(() => document.activeElement?.id === 'app-tab-marks'))
+        if ((await shown()).join() !== 'app-section-selection' || !await app.evaluate(() => document.activeElement?.id === 'app-tab-selection'))
           throw Error('arrow keys must move between settings tabs');
         await page.keyboard.press('End');
         if ((await shown()).join() !== 'app-section-about') throw Error('End must select the last settings tab');
@@ -535,7 +535,7 @@ try {
           const bar = document.querySelector('.app-settings-indicator')!.getBoundingClientRect();
           return dialog.matches(':modal') && caption.height === 38 && caption.width >= dialog.getBoundingClientRect().width - 2 &&
             close.top >= caption.top && close.bottom <= caption.bottom && close.right <= caption.right && scroll.top >= caption.bottom &&
-            document.querySelectorAll('.app-settings-tab').length === 5 && bar.width === 3 &&
+            document.querySelectorAll('.app-settings-tab').length === 6 && bar.width === 3 &&
             Math.abs(bar.left + bar.width / 2 - tab.left) < 0.5 && Math.abs(bar.top + bar.height / 2 - (tab.top + tab.height / 2)) < 0.5 &&
             document.querySelector('#app-tab-agent .fluent-icon, #app-tab-agent .material-icon') !== null;
         })) throw Error('settings caption, close button, tabs and selected-tab bar are laid out as designed');

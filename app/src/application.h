@@ -22,6 +22,7 @@ class Application
     std::vector<fs::path> pick_books();
     fs::path pick_notes_path(const std::string &title, bool &markdown);
     fs::path pick_notes_import_path();
+    fs::path pick_library_folder(const fs::path &current);
     void apply_settings(const Json &settings);
     void send_caption();
     void update_title();

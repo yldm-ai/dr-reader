@@ -1201,6 +1201,90 @@ int main()
         }
         }
         {
+            // 设置 → 书库: a folder of books, known by absolute path; deleted files are tidied away.
+            auto book_file = [](const dr::fs::path &path, const std::string &title) {
+                dr::fs::create_directories(path.parent_path());
+                zip(path, {{"mimetype", "application/epub+zip"},
+                           {"META-INF/container.xml", R"(<container><rootfiles><rootfile full-path="OPS/package.opf"/></rootfiles></container>)"},
+                           {"OPS/package.opf", "<package xmlns:dc=\"urn:dc\"><metadata><dc:title>" + title +
+                                                   R"(</dc:title></metadata><manifest><item id="c" href="c.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c"/></spine></package>)"},
+                           {"OPS/c.xhtml", "<html><head><title>" + title + "</title></head><body><p>" + title + "的正文。</p></body></html>"}});
+            };
+            const auto folder = root / "书库文件夹", other = root / "书库文件夹2";
+            book_file(folder / "甲.epub", "甲");
+            book_file(folder / "子目录" / "乙.EPUB", "乙");
+            book_file(other / "丙.epub", "丙");
+            dr::write_file(folder / "空.epub", "");
+            dr::write_file(folder / "说明.txt", "not a book");
+            dr::Library library(root / "folder-library");
+            rejects([&] { library.folder_scan({}); }, "refresh needs a chosen folder");
+            rejects([&] { library.folder_scan(root / "no-such-folder"); }, "refresh needs an existing folder");
+            auto scan = library.folder_scan(folder);
+            require(scan["pending"].size() == 2 && scan["skipped"] == 0, "scan lists the book files below the folder, not empty or other files");
+            rejects([&] { library.folder_add(folder, other / "丙.epub"); }, "a file outside the folder (even with the folder name as prefix) is rejected");
+            rejects([&] { library.folder_add(folder, folder / "说明.txt"); }, "a non-book file is rejected");
+            std::string first_id;
+            for (const auto &path : scan["pending"])
+            {
+                auto added = library.folder_add(folder, dr::path8(path.get<std::string>()));
+                require(added["created"] == true && !added["book"]["source"].get<std::string>().empty(), "a new folder book records its source");
+                if (first_id.empty()) first_id = added["book"]["id"];
+            }
+            require(library.list().size() == 2, "both folder books imported");
+            scan = library.folder_scan(folder);
+            require(scan["pending"].empty() && scan["skipped"] == 2, "a second refresh skips files imported before");
+            // The same path in another letter case is the same file on Windows.
+            auto upper = dr::utf8(folder / "甲.epub");
+            std::transform(upper.begin(), upper.end(), upper.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+            require(library.folder_add(folder, dr::path8(upper))["created"] == false && library.list().size() == 2, "re-adding a known file does not duplicate the book");
+            // A copy of a known book under a new name is linked, not imported again, and then skipped.
+            dr::fs::copy_file(folder / "甲.epub", folder / "甲 副本.epub");
+            scan = library.folder_scan(folder);
+            require(scan["pending"].size() == 1, "a new path is pending even with known content");
+            require(library.folder_add(folder, dr::path8(scan["pending"][0].get<std::string>()))["created"] == false, "known content links the new path");
+            require(library.folder_scan(folder)["pending"].empty() && library.list().size() == 2, "a linked file is skipped next time");
+            // Tidy-up: nothing is gone yet.
+            require(library.folder_tidy()["books"].empty(), "nothing to tidy while every file exists");
+            // 甲 moved: its book follows the copy, with its reading position.
+            std::string jia_id, yi_id;
+            for (const auto &book : library.list()) (book["title"] == "甲" ? jia_id : yi_id) = book["id"].get<std::string>();
+            library.save_position(jia_id, {{"chapter", 0}, {"ratio", 0.5}});
+            library.toggle_bookmark(yi_id, {{"chapter", 0}, {"ratio", 0.3}});
+            dr::fs::remove(folder / "甲.epub");
+            require(library.folder_tidy()["books"].empty(), "a moved book follows its other copy instead of being removed");
+            require(dr::fs::path(dr::path8(library.get(jia_id)["source"].get<std::string>())).filename() == (folder / "甲 副本.epub").filename() &&
+                        library.get(jia_id)["position"]["ratio"] == 0.5, "the moved book keeps its position");
+            // 乙 deleted: listed first, removed only when confirmed.
+            dr::fs::remove(folder / "子目录" / "乙.EPUB");
+            auto review = library.folder_tidy();
+            require(review["books"].size() == 1 && review["books"][0]["id"] == yi_id && library.list().size() == 2, "the review lists the gone book and removes nothing");
+            const auto ids = dr::Json::array({yi_id, jia_id});
+            auto tidied = library.folder_tidy(&ids);
+            require(tidied["removed"] == dr::Json::array({yi_id}) && library.list().size() == 1, "tidy removes only the listed books whose file is gone");
+            require(dr::AnnotationStore(root / "folder-library" / "reader.sqlite3").bookmarks(yi_id).empty(), "tidy clears the removed book's reading data");
+            // A hand-imported book is never tidied away, even when its file is deleted.
+            library.import_book(other / "丙.epub");
+            dr::fs::remove(other / "丙.epub");
+            require(library.folder_tidy()["books"].empty() && library.list().size() == 2, "books without a folder source are left alone");
+            // A folder book deleted in the app is not brought back by a refresh.
+            book_file(folder / "丁.epub", "丁");
+            const auto ding = library.folder_add(folder, folder / "丁.epub")["book"]["id"].get<std::string>();
+            library.remove_book(ding);
+            require(library.folder_scan(folder)["pending"].empty(), "a book deleted in the app stays out on refresh");
+            dr::fs::remove(folder / "丁.epub");
+            library.folder_tidy();
+            book_file(folder / "丁.epub", "丁");
+            require(library.folder_scan(folder)["pending"].size() == 1, "once tidied, a file put back at that path is new again");
+            // A folder that cannot be reached keeps its books.
+            dr::fs::rename(folder, root / "书库文件夹-unplugged");
+            require(library.folder_tidy()["books"].empty() && library.list().size() == 2, "books on an unreachable folder are kept");
+            auto settings = dr::patch_settings(dr::default_settings(), {{"application", {{"libraryFolder", "D:\\电子书\\书库"}}}});
+            require(dr::parse_settings_toml(dr::format_settings_toml(settings))["application"]["libraryFolder"] == "D:\\电子书\\书库",
+                    "the library folder survives the TOML round trip");
+            rejects([] { dr::patch_settings(dr::default_settings(), {{"application", {{"libraryFolder", "relative\\books"}}}}); }, "the library folder must be absolute");
+            require(dr::default_settings()["application"]["libraryFolder"] == "", "no library folder by default");
+        }
+        {
             // A collection file holding three stories, each its own TOC entry (as 王小波全集 puts
             // 这辈子 … 地久天长 in one XHTML). Notes and bookmarks belong to the story, not the file.
             const auto collection = root / "collection.epub";

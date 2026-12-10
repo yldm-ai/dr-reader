@@ -12,7 +12,9 @@
 #include <iomanip>
 #include <sstream>
 #include <stdexcept>
+#include <cwctype>
 #include <unordered_map>
+#include <unordered_set>
 namespace dr
 {
 namespace
@@ -63,7 +65,55 @@ int64_t now()
                std::chrono::system_clock::now().time_since_epoch())
         .count();
 }
+// The absolute, normalized form of a path in the library folder.
+fs::path absolute_path(const fs::path &path)
+{
+    return fs::absolute(path).lexically_normal();
+}
+// A path as book.json and the settings page show it: absolute, with the system's separators
+// (dr::utf8 writes the generic "/" form).
+std::string native_text(const fs::path &path)
+{
+    auto text = utf8(absolute_path(path));
+    if constexpr (fs::path::preferred_separator == '\\') std::replace(text.begin(), text.end(), '/', '\\');
+    return text;
+}
+// What a book file is known by: its absolute path in the generic "/" form, case-folded where
+// file names ignore case.
+std::string source_key(const fs::path &path)
+{
+    if (path.empty()) return {};
+    auto text = absolute_path(path).native();
+#ifdef _WIN32
+    std::transform(text.begin(), text.end(), text.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+#endif
+    return utf8(fs::path(text));
+}
+// The key of `folder` with a trailing separator, so "D:\书库" does not contain "D:\书库2\a.epub".
+std::string folder_prefix(const fs::path &folder)
+{
+    auto key = source_key(folder);
+    if (!key.empty() && key.back() != '/') key += '/';
+    return key;
+}
+// A stored path is gone only when its folder can be reached and the file is not there; a folder
+// on an unplugged drive or an unreachable share keeps its books.
+bool source_gone(const std::string &path, const std::string &folder)
+{
+    std::error_code error;
+    if (path.empty() || folder.empty() || !fs::is_directory(path8(folder), error)) return false;
+    const bool exists = fs::exists(path8(path), error);
+    return !error && !exists;
+}
 } // namespace
+bool is_book_file(const fs::path &path)
+{
+    auto extension = utf8(path.extension());
+    std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    for (const auto *accepted : {".epub", ".pdf", ".mobi", ".prc", ".azw", ".azw3"})
+        if (extension == accepted) return true;
+    return false;
+}
 Library::Library(fs::path root) : root_(std::move(root))
 {
     fs::create_directories(root_ / "books");
@@ -206,6 +256,13 @@ Json Library::save_shelves(const Json &shelves)
 }
 Json Library::import_book(const fs::path &file)
 {
+    bool created = false;
+    return import_file(file, nullptr, created);
+}
+// `source` fields are written into a newly created book.json; an existing book is returned as is.
+Json Library::import_file(const fs::path &file, const Json &source, bool &created)
+{
+    created = false;
     auto id = content_id(file);
     auto final = book_path(id);
     if (fs::exists(final / "book.json"))
@@ -224,8 +281,11 @@ Json Library::import_book(const fs::path &file)
         book["id"] = id;
         book["addedAt"] = now();
         book["lastRead"] = 0;
+        if (source.is_object())
+            for (const auto &[key, value] : source.items()) book[key] = value;
         write_atomic(stage / "book.json", book.dump(2));
         fs::rename(stage, final);
+        created = true;
         return book;
     }
     catch (...)
@@ -236,6 +296,34 @@ Json Library::import_book(const fs::path &file)
     }
 }
 void Library::remove_book(const std::string &id)
+{
+    Json book;
+    try { book = Json::parse(read_file(book_path(id) / "book.json")); }
+    catch (const std::exception &) {}
+    delete_book(id);
+    // A folder book deleted here, and the folder's other copies of it, stay out of the library
+    // when the folder is refreshed; 整理书库 forgets them once their files are gone.
+    auto index = folder_index();
+    bool changed = false;
+    if (const auto source = book.is_object() ? book.value("source", std::string()) : std::string(); !source.empty())
+    {
+        index["removed"].push_back({{"path", source}, {"folder", book.value("sourceFolder", std::string())}});
+        changed = true;
+    }
+    auto &linked = index["linked"];
+    for (auto it = linked.begin(); it != linked.end();)
+    {
+        if (it->value("id", std::string()) != id) { ++it; continue; }
+        index["removed"].push_back({{"path", it->value("path", std::string())}, {"folder", it->value("folder", std::string())}});
+        it = linked.erase(it);
+        changed = true;
+    }
+    // The book is already deleted; failing to note it only lets a refresh add it again.
+    if (changed)
+        try { save_folder_index(index); }
+        catch (const std::exception &) {}
+}
+void Library::delete_book(const std::string &id)
 {
     auto path = book_path(id);
     if (!fs::exists(path / "book.json"))
@@ -271,6 +359,161 @@ Json Library::remove_books(const Json &ids)
         }
     }
     return {{"deleted", deleted}, {"errors", errors}};
+}
+Json Library::folder_index() const
+{
+    Json index = Json::object();
+    const auto path = root_ / "folder-index.json";
+    try
+    {
+        if (fs::exists(path)) index = Json::parse(read_file(path));
+    }
+    catch (const std::exception &)
+    {
+        // An unreadable index only means a refresh hashes those files again and links them anew.
+        index = Json::object();
+    }
+    if (!index.is_object()) index = Json::object();
+    for (const auto *list : {"linked", "removed"})
+        if (!index.contains(list) || !index[list].is_array()) index[list] = Json::array();
+    return index;
+}
+void Library::save_folder_index(const Json &index) const
+{
+    write_atomic(root_ / "folder-index.json", index.dump(2));
+}
+// Reference: calibre gui2/auto_add.py (Worker.auto_add), which watches one folder and adds the
+// book files it finds. Here the folder is read on request instead of watched, the files stay
+// where they are, and the absolute path (not a staging copy) tells which files are known.
+Json Library::folder_scan(const fs::path &folder) const
+{
+    if (folder.empty()) throw std::runtime_error("请先选择书库文件夹");
+    std::error_code error;
+    if (!fs::is_directory(folder, error)) throw std::runtime_error("书库文件夹不存在或无法访问：" + utf8(folder));
+    std::unordered_set<std::string> known;
+    for (auto &entry : fs::directory_iterator(root_ / "books"))
+    {
+        try
+        {
+            const auto book = Json::parse(read_file(entry.path() / "book.json"));
+            if (const auto source = book.value("source", std::string()); !source.empty()) known.insert(source_key(path8(source)));
+        }
+        catch (const std::exception &) {}
+    }
+    const auto index = folder_index();
+    for (const auto *list : {"linked", "removed"})
+        for (const auto &entry : index[list])
+            if (const auto path = entry.value("path", std::string()); !path.empty()) known.insert(source_key(path8(path)));
+    std::vector<fs::path> found;
+    for (fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, error), end;
+         !error && it != end; it.increment(error))
+    {
+        std::error_code ignored;
+        if (is_book_file(it->path()) && it->is_regular_file(ignored) && it->file_size(ignored) > 0)
+            found.push_back(it->path());
+    }
+    if (error) throw std::runtime_error("无法读取书库文件夹：" + utf8(folder));
+    std::sort(found.begin(), found.end());
+    Json pending = Json::array();
+    size_t skipped = 0;
+    for (const auto &file : found)
+    {
+        if (known.contains(source_key(file))) ++skipped;
+        else pending.push_back(native_text(file));
+    }
+    return {{"pending", pending}, {"skipped", skipped}};
+}
+Json Library::folder_add(const fs::path &folder, const fs::path &file)
+{
+    if (folder.empty()) throw std::runtime_error("请先选择书库文件夹");
+    const auto key = source_key(file);
+    std::error_code error;
+    if (!key.starts_with(folder_prefix(folder)) || !is_book_file(file) || !fs::is_regular_file(file, error))
+        throw std::runtime_error("不是书库文件夹中的电子书：" + utf8(file.filename()));
+    const auto path = native_text(file), root = native_text(folder);
+    bool created = false;
+    auto book = import_file(absolute_path(file), {{"source", path}, {"sourceFolder", root}}, created);
+    // The same content is already in the library (imported by hand, or another copy in the
+    // folder): remember this path, so the next refresh does not read the file again.
+    if (!created && source_key(path8(book.value("source", std::string()))) != key)
+    {
+        auto index = folder_index();
+        auto &linked = index["linked"];
+        if (std::none_of(linked.begin(), linked.end(), [&](const Json &entry) { return source_key(path8(entry.value("path", std::string()))) == key; }))
+        {
+            linked.push_back({{"path", path}, {"id", book.at("id")}, {"folder", root}});
+            save_folder_index(index);
+        }
+    }
+    book.erase("bookmarks");
+    return {{"book", book}, {"created", created}};
+}
+Json Library::folder_tidy(const Json *remove)
+{
+    if (remove && !remove->is_array()) throw std::runtime_error("图书列表格式无效");
+    auto index = folder_index();
+    bool changed = false;
+    Json books = Json::array();
+    for (auto &entry : fs::directory_iterator(root_ / "books"))
+    {
+        Json book;
+        try { book = Json::parse(read_file(entry.path() / "book.json")); }
+        catch (const std::exception &) { continue; }
+        const auto source = book.value("source", std::string());
+        if (!source_gone(source, book.value("sourceFolder", std::string()))) continue;
+        const auto id = book.value("id", std::string());
+        // Moved within the folder: a refresh found the same content at another path. The book,
+        // with its progress, shelves and notes, follows the file.
+        auto &linked = index["linked"];
+        const auto moved = std::find_if(linked.begin(), linked.end(), [&](const Json &item) {
+            std::error_code error;
+            return item.value("id", std::string()) == id && fs::is_regular_file(path8(item.value("path", std::string())), error);
+        });
+        if (moved != linked.end())
+        {
+            try
+            {
+                auto stored = get(id);
+                stored["source"] = moved->value("path", std::string());
+                stored["sourceFolder"] = moved->value("folder", std::string());
+                store(id, stored);
+                linked.erase(moved);
+                changed = true;
+                continue;
+            }
+            catch (const std::exception &) {}
+        }
+        books.push_back({{"id", id}, {"title", book.value("title", std::string())}, {"path", source}});
+    }
+    // Linked and deleted files that are gone from the folder are no longer worth remembering.
+    for (const auto *list : {"linked", "removed"})
+    {
+        auto &entries = index[list];
+        const auto before = entries.size();
+        entries.erase(std::remove_if(entries.begin(), entries.end(), [](const Json &item) {
+            return source_gone(item.value("path", std::string()), item.value("folder", std::string()));
+        }), entries.end());
+        changed = changed || entries.size() != before;
+    }
+    if (changed) save_folder_index(index);
+    if (!remove) return {{"books", books}};
+    Json removed = Json::array(), errors = Json::array();
+    for (const auto &value : *remove)
+    {
+        const auto id = value.is_string() ? value.get<std::string>() : std::string();
+        if (std::find(removed.begin(), removed.end(), id) != removed.end()) continue;
+        if (std::none_of(books.begin(), books.end(), [&](const Json &book) { return book.at("id") == id; })) continue;
+        try
+        {
+            delete_book(id);
+            removed.push_back(id);
+        }
+        catch (const std::exception &e)
+        {
+            errors.push_back({{"id", id}, {"message", e.what()}});
+        }
+    }
+    return {{"removed", removed}, {"errors", errors}};
 }
 Json Library::save_position(const std::string &id, const Json &position)
 {

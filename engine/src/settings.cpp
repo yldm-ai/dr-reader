@@ -19,6 +19,7 @@ Json default_settings()
     "agentWebSearch": false,
     "animations": true,
     "librarySort": "added",
+    "libraryFolder": "",
     "bookOpeningAnimation": "circles",
     "bookOpeningEnabled": true,
     "dictionaries": [
@@ -115,6 +116,8 @@ Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object()
  // Window title: always "DR Reader", the open book's title, or the user's own text.
  enumeration(a,p,"titleMode",{"app","book","custom"});
  if(p.contains("titleText")){if(!p["titleText"].is_string())throw std::runtime_error("标题格式无效");auto text=p["titleText"].get<std::string>();if(text.size()>256||std::any_of(text.begin(),text.end(),[](unsigned char c){return c<0x20||c==0x7f;}))throw std::runtime_error("标题不能超过 256 字节，也不能包含换行等控制字符");a["titleText"]=text;}
+ // 书库文件夹: an absolute folder whose book files 刷新书库 adds (Library::folder_scan); empty for none.
+ if(p.contains("libraryFolder")){if(!p["libraryFolder"].is_string())throw std::runtime_error("书库文件夹格式无效");auto folder=p["libraryFolder"].get<std::string>();if(folder.size()>4096||std::any_of(folder.begin(),folder.end(),[](unsigned char c){return c<0x20||c==0x7f;})||(!folder.empty()&&!path8(folder).is_absolute()))throw std::runtime_error("书库文件夹必须是绝对路径");a["libraryFolder"]=folder;}
  // Most recent highlight colours first; the reader pushes a new pick to the front.
  if(p.contains("highlightColors")){auto colors=p["highlightColors"];if(!colors.is_array()||colors.empty()||colors.size()>8)throw std::runtime_error("高亮颜色需要 1 到 8 个");Json palette=Json::array();for(auto& color:colors){if(!color.is_string())throw std::runtime_error("高亮颜色格式无效");auto value=color.get<std::string>();std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});if(value.size()!=7||value[0]!='#'||!std::all_of(value.begin()+1,value.end(),[](unsigned char c){return std::isxdigit(c)!=0;}))throw std::runtime_error("高亮颜色必须是 #rrggbb");palette.push_back(value);}a["highlightColors"]=palette;}
  if(p.contains("underlineColor")){auto color=p["underlineColor"];if(!color.is_string())throw std::runtime_error("下划线颜色格式无效");auto value=color.get<std::string>();std::transform(value.begin(),value.end(),value.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});if(value.size()!=7||value[0]!='#'||!std::all_of(value.begin()+1,value.end(),[](unsigned char c){return std::isxdigit(c)!=0;}))throw std::runtime_error("下划线颜色必须是 #rrggbb");a["underlineColor"]=value;}

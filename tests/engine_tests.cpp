@@ -677,6 +677,19 @@ int main()
             }
             require(reopened.get(id)["position"]["chapter"] == 1, "progress survives restart");
             require(reopened.search(id, "结尾").size() == 1, "C++ search");
+            {
+                // Each match is its own result, located by occurrence and the text before it.
+                const auto chapter = reopened.get(id)["chapters"].size() - 1;
+                const auto file = root / "library" / "books" / id / "search" / (std::to_string(chapter) + ".txt");
+                const auto original = dr::read_file(file);
+                dr::write_file(file, "前文 Lamp 一盏灯。\n又一盏 lamp，第三个 LAMP。");
+                struct Restore { dr::fs::path file; std::string text; ~Restore() { dr::write_file(file, text); } } restore{file, original};
+                const auto found = reopened.search(id, "lamp");
+                require(found.size() == 3 && found[0]["chapter"] == chapter && found[2]["occurrence"] == 2 &&
+                            found[0]["match"] == "Lamp" && found[1]["before"] == "前文 Lamp 一盏灯。\n又一盏 " &&
+                            found[2]["after"] == "。" && found[1]["snippet"] == "前文 Lamp 一盏灯。\n又一盏 lamp，第三个 LAMP。",
+                        "search lists every match, ignoring ASCII case, with its context");
+            }
             // Chapters are parsed as HTML: <title/> would swallow the document as title text.
             require(dr::html_compatible(R"(<head><title/><link href="a.css"/></head><p a="x/>" b='y'/><svg:path d="M0"/><br/>)") ==
                         R"(<head><title></title><link href="a.css"/></head><p a="x/>" b='y'></p><svg:path d="M0"></svg:path><br/>)",

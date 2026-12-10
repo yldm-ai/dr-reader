@@ -544,22 +544,42 @@ Json Library::search(const std::string &id, const std::string &query) const
 {
     if (query.empty() || query.size() > 256)
         return Json::array();
+    // Every match, not just a chapter's first: the reader lists each one and lands on the one
+    // clicked. ASCII letters match regardless of case, as the reader's in-chapter find does.
+    // `before` is the text leading up to the match; with `occurrence` (the match's index in the
+    // chapter) it picks the same match in the rendered chapter, whose text differs from this one
+    // in whitespace and block breaks.
+    constexpr size_t max_results = 500;
+    const auto fold = [](std::string value) {
+        for (auto &c : value)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return value;
+    };
+    const auto lead = [](const std::string &text, size_t at) { // back to a UTF-8 code point start
+        while (at > 0 && at < text.size() && (static_cast<unsigned char>(text[at]) & 0xc0) == 0x80) --at;
+        return at;
+    };
+    const auto needle = fold(query);
     auto book = get(id);
     Json results = Json::array();
-    for (size_t i = 0; i < book["chapters"].size() && results.size() < 100; ++i)
+    for (size_t i = 0; i < book["chapters"].size() && results.size() < max_results; ++i)
     {
-        auto text = read_file(book_path(id) / "search" / (std::to_string(i) + ".txt"));
-        auto pos = text.find(query);
-        if (pos != text.npos)
+        const auto text = read_file(book_path(id) / "search" / (std::to_string(i) + ".txt"));
+        const auto folded = fold(text);
+        size_t occurrence = 0;
+        for (size_t pos = folded.find(needle); pos != folded.npos && results.size() < max_results;
+             pos = folded.find(needle, pos + needle.size()), ++occurrence)
         {
-            size_t begin = pos > 90 ? pos - 90 : 0;
-            while (begin < pos && (static_cast<unsigned char>(text[begin]) & 0xc0) == 0x80)
-                ++begin;
-            size_t end = std::min(text.size(), pos + query.size() + 150);
-            while (end < text.size() && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80)
-                ++end;
+            const size_t begin = lead(text, pos > 60 ? pos - 60 : 0);
+            const size_t after = pos + needle.size();
+            size_t end = std::min(text.size(), after + 120);
+            if (end < text.size()) end = lead(text, end);
             results.push_back({{"chapter", i},
                                {"title", book["chapters"][i]["title"]},
+                               {"occurrence", occurrence},
+                               {"before", text.substr(begin, pos - begin)},
+                               {"match", text.substr(pos, needle.size())},
+                               {"after", text.substr(after, end - after)},
                                {"snippet", text.substr(begin, end - begin)}});
         }
     }

@@ -47,7 +47,7 @@ const material: Record<string, string> = {
   settings: 'settings', user: 'person',
   bookmark: 'bookmark', 'bookmark-filled': 'bookmark-fill', check: 'check', chevron: 'chevron_right',
   'chevron-down': 'keyboard_arrow_down', search: 'search', grid: 'grid_view', list: 'view_list',
-  toc: 'menu_open', 'arrow-up': 'arrow_upward', 'arrow-left': 'arrow_back', 'arrow-right': 'arrow_forward',
+  toc: 'menu_open', 'arrow-up': 'arrow_upward', 'arrow-down': 'arrow_downward','arrow-left': 'arrow_back', 'arrow-right': 'arrow_forward',
   type: 'text_fields', tune: 'tune', cookie: 'cookie', close: 'close', play: 'play_arrow', edit: 'edit', delete: 'delete',
   collapse: 'keyboard_double_arrow_up', expand: 'keyboard_double_arrow_down',
   palette: 'palette', 'private-shelf': 'domino_mask', highlighter: 'ink_highlighter', info: 'info', 'book-info': 'info',

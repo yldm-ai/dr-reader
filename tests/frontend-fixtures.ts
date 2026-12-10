@@ -24,6 +24,8 @@ export interface Fixture extends Bootstrap {
   libraryPending?: string[];
   librarySkipped?: number;
   libraryGone?: { id: string; title: string; path: string }[];
+  /** Book-wide search results by query (Library::search). */
+  searchResults?: Record<string, unknown[]>;
 }
 export interface HostRequest { method: string; params: any; files?: string[] }
 
@@ -120,6 +122,8 @@ export function installNativeMock(data: Fixture = bootstrapFixture()) {
       reply({ event: 'fullscreen', enabled });
     }
     if (method === 'book.stats') result = { chars: data.books[0].chapters.map(() => 2400) };
+    // Book-wide search, as Library::search answers: the results a test planted for the query.
+    if (method === 'search') result = structuredClone(data.searchResults?.[params.query] ?? []);
     if (method === 'book.info') {
       const book = data.books.find(item => item.id === params.id);
       result = {

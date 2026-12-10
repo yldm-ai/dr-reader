@@ -21,6 +21,8 @@
   --on-primary: #fff;
   --control-border: #c9c9c6;
   --danger: #ad4741;
+  /* Find matches (search results, Ctrl F): a warm amber apart from the yellow note fill. */
+  --find-match: rgb(255 146 28 / .26);
   --scrim: #0000002e;
   --shadow: 0 2px 4px #0000000a, 0 0 2px #00000014;
   --shadow-flyout: 0 8px 16px #00000024, 0 0 2px #0000001f;
@@ -111,6 +113,7 @@ body[data-theme="dark"] {
   --primary-hover: #3b88b5;
   --control-border: #606060;
   --danger: #ec8b84;
+  --find-match: rgb(255 176 72 / .3);
   --scrim: #00000066;
   --shadow: 0 2px 4px #00000033, 0 0 2px #0000003d;
   --shadow-flyout: 0 8px 16px #00000052, 0 0 2px #00000052;
@@ -1372,26 +1375,150 @@ input[type="range"] {
   padding: 8px;
   outline: none;
 }
+/* Book-wide results (Ctrl Shift F), after VS Code's search view: a count, then each chapter's
+   matches as lines of context with the match marked in the find amber. */
+.search-summary {
+  margin: 0 0 6px;
+  padding: 0 10px;
+  font-size: var(--text-caption);
+  color: var(--muted);
+}
+.search-group + .search-group { margin-top: 10px; }
+.search-group-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 10px 4px;
+  font-size: var(--text-secondary);
+  font-weight: 500;
+  color: var(--text);
+}
+.search-group-title > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-group-count {
+  flex-shrink: 0;
+  font-size: var(--text-caption);
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 .search-result {
   display: block;
   width: 100%;
-  padding: 12px;
+  padding: 5px 10px;
+  border-radius: 5px;
   text-align: left;
-  border-bottom: 1px solid var(--border);
-}
-.search-result strong {
-  font-size: var(--text-body);
-  display: block;
-  margin-bottom: 7px;
 }
 .search-result p {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font-size: var(--text-secondary);
-  line-height: 1.8;
+  line-height: 1.7;
   color: var(--muted);
   margin: 0;
+  overflow-wrap: anywhere;
+}
+.search-result mark {
+  padding: 1px 1px;
+  border-radius: 2px;
+  background: var(--find-match);
+  color: var(--text);
 }
 #toc-panel:not([data-scrolling]) .search-result:hover {
   background: var(--hover);
+}
+.search-result[aria-current] { background: var(--selected); }
+.search-result[aria-current] p { color: var(--text); }
+
+/* Ctrl F: the find bar sits in the chapter title strip at the reading area's top right, as VS
+   Code's find widget hangs from the editor's top edge. It is placed against .reader-workspace,
+   whose right edge the reading area shares: a positioned reading area would paint over the
+   pinned sidebar beside it and take its clicks. */
+.find-bar {
+  position: absolute;
+  top: 4px;
+  right: 16px;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  width: min(340px, calc(100% - 32px));
+  height: 32px;
+  padding: 0 3px 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-flyout);
+  font-size: var(--text-body);
+  animation: find-enter 140ms var(--ease-ui);
+}
+.find-bar[hidden] { display: none; }
+.find-bar:focus-within { border-color: var(--focus-border); }
+.find-icon { display: inline-flex; flex-shrink: 0; color: var(--muted); }
+.find-icon .ui-icon { width: 15px; height: 15px; }
+#find-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 8px;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  outline: none;
+}
+#find-input::placeholder { color: var(--muted); }
+.find-count {
+  flex-shrink: 0;
+  padding: 0 6px 0 4px;
+  font-size: var(--text-caption);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.find-bar[data-empty] .find-count { color: var(--danger); }
+.find-divider { flex-shrink: 0; width: 1px; height: 16px; margin: 0 3px; background: var(--border); }
+.find-button {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 5px;
+  color: var(--muted);
+  transition: background-color 120ms var(--ease-ui), color 120ms var(--ease-ui);
+}
+.find-button:hover { background: var(--hover); color: var(--text); }
+.find-button:active { background: var(--selected); }
+.find-button .ui-icon { width: 16px; height: 16px; }
+.find-bar[data-empty] :is(#find-prev, #find-next) { opacity: .4; pointer-events: none; }
+@keyframes find-enter {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+body[data-animations="false"] .find-bar { animation: none; }
+
+/* pdf.js's find marks in the same amber as chapters (find-in-page.ts), in place of its magenta
+   and green; a landing from the book-wide results pulses as a chapter's does. */
+.pdf-container .textLayer .highlight {
+  --highlight-bg-color: rgb(255 146 28 / .2);
+  --highlight-selected-bg-color: rgb(255 146 28 / .44);
+}
+/* The same three slow breaths as FLASH_KEYS (peaks 1.2 s apart); the match stays selected, so the
+   last breath settles onto pdf.js's selected fill instead of fading out. */
+.pdf-container[data-search-flash] .textLayer .highlight.selected { animation: pdf-search-flash 4600ms ease-in-out both; }
+body[data-animations="false"] .pdf-container[data-search-flash] .textLayer .highlight.selected { animation: none; }
+@keyframes pdf-search-flash {
+  0% { background-color: rgb(255 146 28 / 0); }
+  10.9% { background-color: rgb(255 146 28 / .4); }
+  23.9% { background-color: rgb(255 146 28 / .12); }
+  37% { background-color: rgb(255 146 28 / .4); }
+  50% { background-color: rgb(255 146 28 / .12); }
+  63% { background-color: rgb(255 146 28 / .4); }
+  100% { background-color: rgb(255 146 28 / .44); }
 }
 .note-entry {
   display: flex;

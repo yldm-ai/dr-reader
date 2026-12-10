@@ -1,0 +1,111 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Find on the page (Ctrl F) and book-wide search landing (Ctrl Shift F)</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+const output = document.getElementById('result');
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async (predicate, message = 'condition') => {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 25));
+  }
+  throw Error(`Timed out waiting for ${message}`);
+};
+try {
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:1200px;height:800px;border:0';
+  const html = await (await fetch('../dist/index.html')).text();
+  frame.srcdoc = html.replace('<head>', `<head><base href="${location.origin}/dist/"><script type="module" src="/tests/native-mock.ts?find"><\/script>`);
+  document.body.append(frame);
+  await until(() => frame.contentDocument?.querySelector('.book-card'), 'the library');
+  const doc = frame.contentDocument, win = frame.contentWindow;
+  doc.querySelector('.book-card').click();
+  await until(() => !doc.getElementById('reader-view').hidden && doc.getElementById('reader-loading').hidden, 'the reader');
+  const page = () => doc.getElementById('book-frame').contentDocument;
+  const pageWindow = () => doc.getElementById('book-frame').contentWindow;
+  const highlights = name => pageWindow().CSS.highlights.get(name);
+  const onPage = range => { const rect = range.getBoundingClientRect(); return rect.width > 0 && rect.left >= 0 && rect.right <= pageWindow().innerWidth; };
+  const press = (target, key, options = {}) => target.dispatchEvent(new win.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...options }));
+  const bar = doc.getElementById('find-bar'), input = doc.getElementById('find-input'), count = doc.getElementById('find-count');
+
+  // Ctrl F opens the find bar for the chapter, not the sidebar search.
+  press(doc.body, 'f', { ctrlKey: true });
+  check(!bar.hidden && doc.activeElement === input, 'Ctrl F opens the find bar and focuses it');
+  check(doc.getElementById('search-content').hidden, 'Ctrl F leaves the book-wide search closed');
+  input.value = '灯塔';
+  input.dispatchEvent(new win.Event('input'));
+  await until(() => count.textContent === '1 / 3', `first match counted (${count.textContent})`);
+  // Every match keeps a quiet fill, the current one a stronger one: steady marks, no animation.
+  check(highlights('dr-search-all')?.size === 2 && highlights('dr-search-current')?.size === 1, 'all matches and the current one are marked');
+  const current = () => [...highlights('dr-search-current')][0];
+  check(current().toString() === '灯塔', 'a match split by inline markup is found as one');
+  check(onPage(current()), 'the first match is on the page');
+  const fills = page().getElementById('dr-search-style').textContent;
+  check(/dr-search-all[^}]*rgba\(255, 146, 28, 0\.200\)/.test(fills) && /dr-search-current[^}]*rgba\(255, 146, 28, 0\.440\)/.test(fills), `steady fills: ${fills}`);
+
+  // Enter steps forward, turning to the page that holds the match; Shift Enter steps back; it wraps.
+  const startPage = doc.getElementById('page-indicator').textContent;
+  press(input, 'Enter');
+  check(count.textContent === '2 / 3' && onPage(current()), 'Enter shows the next match');
+  check(doc.getElementById('page-indicator').textContent !== startPage, 'the page turned to the second match');
+  press(input, 'Enter', { shiftKey: true });
+  check(count.textContent === '1 / 3' && onPage(current()), 'Shift Enter goes back');
+  press(input, 'Enter'); press(input, 'Enter');
+  check(count.textContent === '3 / 3', 'third match');
+  press(input, 'F3');
+  check(count.textContent === '1 / 3', 'stepping past the last match wraps to the first');
+  input.value = '没有这段文字';
+  input.dispatchEvent(new win.Event('input'));
+  await until(() => count.textContent === '本节无结果', 'no results');
+  check(bar.hasAttribute('data-empty') && !highlights('dr-search-current')?.size, 'no results clears the marks');
+  input.value = '灯塔';
+  input.dispatchEvent(new win.Event('input'));
+  press(input, 'Enter');
+  check(count.textContent === '1 / 3', 'Enter right after typing finds the new text');
+
+  // Esc closes the bar and takes the marks away.
+  press(input, 'Escape');
+  check(bar.hidden && !highlights('dr-search-all') && !page().getElementById('dr-search-style'), 'Esc closes the bar and clears the marks');
+
+  // Ctrl Shift F is the book-wide search, in the sidebar.
+  press(doc.body, 'F', { ctrlKey: true, shiftKey: true });
+  check(bar.hidden && !doc.getElementById('search-content').hidden && doc.activeElement === doc.getElementById('book-search-input'),
+    'Ctrl Shift F opens the book-wide search');
+  doc.getElementById('book-search-input').value = '灯塔';
+  doc.getElementById('book-search-form').requestSubmit();
+  await until(() => doc.querySelectorAll('#search-results .search-result').length === 2, 'book-wide results');
+  check(doc.querySelector('.search-summary').textContent === '2 处结果，1 节', 'results are counted');
+  check(doc.querySelector('.search-group-title').textContent === '第二章2', 'results are grouped under their chapter');
+  check([...doc.querySelectorAll('.search-result mark')].every(mark => mark.textContent === '灯塔'), 'the match is marked in each result');
+
+  // Clicking the second result lands on that very match in the other chapter, and flashes it.
+  const before = page();
+  doc.querySelectorAll('#search-results .search-result')[1].click();
+  await until(() => page() !== before && highlights('dr-search-flash')?.size === 1, 'the landing flash');
+  const flashed = [...highlights('dr-search-flash')][0];
+  check(flashed.toString() === '灯塔' && flashed.startContainer.textContent.startsWith('南岸的'), 'the clicked match, not the chapter\'s first, is flashed');
+  check(onPage(flashed), 'the flashed match is on the page');
+  check(doc.querySelectorAll('.search-result[aria-current]').length === 1, 'the chosen result stays marked in the list');
+  // Page-turn copies serialize the document; the flash is not frozen into them.
+  check(!page().documentElement.outerHTML.includes('dr-search-flash'), 'the flash style stays out of serialized copies');
+  check(page().adoptedStyleSheets.some(sheet => [...sheet.cssRules].some(rule => rule.cssText.includes('dr-search-flash'))), 'the flash is painted');
+  // Without animations (the fixture's setting) the mark holds still, then goes away.
+  await until(() => !highlights('dr-search-flash'), 'the flash to end');
+
+  // A result in the chapter on show moves within it and flashes too.
+  doc.querySelectorAll('#search-results .search-result')[0].click();
+  await until(() => highlights('dr-search-flash')?.size === 1, 'the same-chapter flash');
+  check([...highlights('dr-search-flash')][0].startContainer.textContent.startsWith('北岸的') && onPage([...highlights('dr-search-flash')][0]),
+    'the same-chapter result is shown and flashed');
+
+  // With the find bar open, a new chapter is searched as it opens.
+  press(doc.body, 'f', { ctrlKey: true });
+  check(!bar.hidden, 'find bar reopened');
+  await until(() => count.textContent === '1 / 2', `find in the second chapter (${count.textContent})`);
+  check(!win.runtimeErrors.length, win.runtimeErrors.join('\n'));
+  document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS find on the page and book-wide search landing';
+} catch (error) {
+  document.documentElement.dataset.result = 'fail'; output.textContent = error.stack;
+}
+</script>

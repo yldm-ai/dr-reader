@@ -218,7 +218,7 @@
             </div>
           </div>
           <div class="reader-actions">
-            <button id="reader-search" class="icon-button" title="书内搜索 (Ctrl F)" aria-label="书内搜索"><span data-icon="search"></span></button
+            <button id="reader-search" class="icon-button" title="全书搜索 (Ctrl Shift F)" aria-label="全书搜索"><span data-icon="search"></span></button
             ><button
               id="add-bookmark"
               class="icon-button"
@@ -285,6 +285,16 @@
           <div id="toc-resize-shield" class="toc-resize-shield" aria-hidden="true"></div>
           <section class="reading-area">
             <div id="chapter-label" class="chapter-label"></div>
+            <!-- Ctrl F: find on the page being read (find-bar.ts); Ctrl Shift F searches the book. -->
+            <div id="find-bar" class="find-bar" role="search" aria-label="页内查找" hidden>
+              <span class="find-icon" data-icon="search"></span
+              ><input id="find-input" type="text" placeholder="在本节中查找" aria-label="查找内容" spellcheck="false" autocomplete="off"
+              /><output id="find-count" class="find-count" aria-live="polite"></output
+              ><span class="find-divider" aria-hidden="true"></span
+              ><button type="button" id="find-prev" class="find-button" title="上一个 (Shift Enter)" aria-label="上一个匹配"><span data-icon="arrow-up"></span></button
+              ><button type="button" id="find-next" class="find-button" title="下一个 (Enter)" aria-label="下一个匹配"><span data-icon="arrow-down"></span></button
+              ><button type="button" id="find-close" class="find-button" title="关闭 (Esc)" aria-label="关闭查找"><span data-icon="close"></span></button>
+            </div>
             <div id="page-surface" class="page-surface">
               <iframe
                 id="book-frame"

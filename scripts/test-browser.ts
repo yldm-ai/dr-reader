@@ -19,7 +19,7 @@ const port = (server.httpServer.address() as AddressInfo).port;
 // Same compositing switch as the app's WebView2 environment (app/src/webview.cpp).
 const browser = await chromium.launch({ executablePath: edge, headless: true, args: ['--disable-prefer-compositing-to-lcd-text'] });
 try {
-  for (const name of ['toc_motion', 'toc_anchors', 'reader_touchpad', 'library_context_actions', 'library_back_to_top', 'library_sort', 'library_file_drop', 'library_folder', 'toc_hierarchy', 'icon_fallback', 'footer_auto_hide', 'notifications', 'settings_interactions', 'system_theme', 'reader_completion', 'shelves', 'reader_layout', 'reader_interactions', 'settings_controls', 'reader_motion', 'motion_reuse', 'page_images', 'book_opening', 'agent_chat', 'pdf_view', 'pdf_reader', 'pdf_motion', 'production_smoke', 'production_motion']) {
+  for (const name of ['toc_motion', 'toc_anchors', 'reader_touchpad', 'library_context_actions', 'library_back_to_top', 'library_sort', 'library_file_drop', 'library_folder', 'toc_hierarchy', 'icon_fallback', 'footer_auto_hide', 'notifications', 'settings_interactions', 'system_theme', 'reader_completion', 'shelves', 'reader_layout', 'reader_interactions', 'reader_find', 'settings_controls', 'reader_motion', 'motion_reuse', 'page_images', 'book_opening', 'agent_chat', 'pdf_view', 'pdf_reader', 'pdf_motion', 'production_smoke', 'production_motion']) {
     if (process.env.DR_BROWSER_TEST && name !== process.env.DR_BROWSER_TEST) continue;
     const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
     const errors: string[] = [];
@@ -799,7 +799,15 @@ try {
         await app.locator('#toggle-toc').click();
         await app.waitForFunction(() => window.nativeProbe.data.settings.reading.tocPinned === false);
         await tocPanel.waitFor({ state: 'hidden' });
+        // Ctrl F finds on the page (the find bar), leaving the sidebar closed; Esc closes the bar.
         await app.locator('#book-frame').press('Control+f');
+        await app.locator('#find-input').waitFor({ state: 'visible' });
+        if (!await app.locator('#find-input').evaluate((el: HTMLElement) => document.activeElement === el) || await tocPanel.isVisible())
+          throw Error('Ctrl F must open the find bar with keyboard focus, not the sidebar');
+        await app.locator('#find-input').press('Escape');
+        await app.locator('#find-bar').waitFor({ state: 'hidden' });
+        // Ctrl Shift F searches the whole book in the sidebar.
+        await app.locator('#book-frame').press('Control+Shift+f');
         await app.locator('#book-search-input').waitFor({ state: 'visible' });
         if (!await app.locator('#book-search-input').evaluate((el: HTMLElement) => document.activeElement === el))
           throw Error('book search must expand the sidebar and receive keyboard focus');
@@ -811,7 +819,7 @@ try {
         await page.waitForTimeout(300);
         if (await app.locator('#page-indicator').textContent() !== searchPage)
           throw Error('clicking the page must dismiss the search sidebar without turning');
-        await app.locator('#book-frame').press('Control+f');
+        await app.locator('#book-frame').press('Control+Shift+f');
         await app.locator('[data-tab="toc"]').click();
         console.log('PASS auto-hide sidebar, 8px reveal zone, pin persistence, chapter capsule animation and keyboard search');
         await app.locator('#reader-app-settings').click();
@@ -879,7 +887,7 @@ try {
         await app.locator('#reader-search').hover();
         await app.waitForFunction(() => {
           const tip = document.querySelector('.ui-tooltip');
-          return tip.matches(':popover-open') && tip.classList.contains('visible') && tip.textContent.startsWith('书内搜索');
+          return tip.matches(':popover-open') && tip.classList.contains('visible') && tip.textContent.startsWith('全书搜索');
         });
         await page.mouse.move(5, 400);
         // The toolbar title is chrome: not selectable, and only an ellipsised title shows its full name.

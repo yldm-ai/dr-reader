@@ -30,6 +30,9 @@ import { excerptAround } from "./agent-prompt.ts";
 import type { ReadingContext } from "./agent-prompt.ts";
 import { shortTitle } from "./title.ts";
 import { DEFAULT_PALETTE, normalizeColor, paint, pushColor } from "./highlight-colors.ts";
+import { FindBar } from "./find-bar.ts";
+import { SearchHighlights, findSpans, pickSpan, spanRange } from "./find-in-page.ts";
+import type { SearchHit } from "./find-in-page.ts";
 import type { ReadingSettings } from "./settings-state.ts";
 // pdf.js is loaded with the first PDF book (openPdf), not with the reader.
 import type { PdfView } from "./pdf-view.ts";
@@ -45,7 +48,8 @@ type MarkStyle = Exclude<AnnotationStyle, "note">;
  */
 interface Selection { range: Range; text: string; annotationId: string; pinned?: boolean; pages?: PageAnchor[] }
 interface BookStats { bookId: string; chars: (number | undefined)[]; exact: Map<number, number>; layout: string; failed?: boolean }
-interface SearchResult { chapter: number; title: string; snippet: string }
+/** One match of the book-wide search (Library::search): its chapter, index there and context. */
+interface SearchResult { chapter: number; title: string; snippet: string; occurrence?: number; before?: string; match?: string; after?: string }
 /** `chapter` defaults to the annotation's own (when editing one), else the chapter being read. */
 type AnnotationValues = Partial<TextAnchor> & Partial<Pick<Annotation, "id" | "note" | "color" | "style" | "chapter">>;
 /** A passage with a note: the chapter frame's (annotations.ts) or a PDF page's (pdf-view.ts). */
@@ -127,7 +131,16 @@ export class Reader {
   loadError = "";
   reflowing = false;
   anchor = "";
-  query = "";
+  /** A book-wide search result to land on once its chapter is laid out (restore). */
+  searchHit: SearchHit | null = null;
+  /** Where that landing put the match, for the flash once the page is on show. */
+  landing: { doc: Document; range: Range } | null = null;
+  /** The landing flash, for the chapter document it runs in. */
+  flasher: SearchHighlights | null = null;
+  /** Ctrl F, the find bar over the reading area. */
+  findBar!: FindBar;
+  /** Find marks changed: page-turn copies are made again (prepareMotion). */
+  searchRevision = 0;
   annotationFocus = "";
   tocTarget: { chapter: number; anchor?: string; position?: number } | null = null;
   tocPointer?: { x: number; y: number };
@@ -284,6 +297,18 @@ export class Reader {
       event.preventDefault();
       this.search();
     };
+    this.findBar = new FindBar({
+      document: () => (!this.isPdf() && !this.loading && !this.atEnd() && this.doc?.body ? this.doc : null),
+      paged: () => this.settings?.mode === "paged",
+      dark: () => readingPalette(this.settings?.theme).dark,
+      reveal: (range) => this.revealRange(range),
+      marksChanged: () => { this.searchRevision++; this.prepareMotion(); },
+      pdf: () => (this.isPdf() && this.pdf?.open ? this.pdf : null),
+      focusPage: () => {
+        const target = this.isPdf() ? this.pdf?.container : $<HTMLIFrameElement>("book-frame").contentWindow;
+        target?.focus();
+      },
+    });
     $("selection-menu").addEventListener("pointerdown", (event) => {
       if ((event.target as Element).closest("button")) event.preventDefault();
     });
@@ -606,6 +631,7 @@ export class Reader {
     this.marks();
     $<HTMLInputElement>("book-search-input").value = "";
     $("search-results").replaceChildren();
+    this.findBar?.close(false);
     try {
       this.annotations = await call<Annotation[]>("annotations", { id: book.id });
     } catch (error) {
@@ -932,7 +958,7 @@ export class Reader {
       if (this.sectionAnchors(annotation.chapter).length)
         pending.set(annotation.chapter, [...(pending.get(annotation.chapter) ?? []), { annotation, label }]);
       card.onclick = () =>
-        this.load(annotation.chapter, 0, "", "", annotation.id);
+        this.load(annotation.chapter, 0, "", null, annotation.id);
       root.append(card);
     }
     if (!ordered.length)
@@ -1038,19 +1064,109 @@ export class Reader {
       const results = await call<SearchResult[]>("search", { id, query });
       if (this.book?.id !== id) return;
       root.replaceChildren();
+      if (!results.length) {
+        root.innerHTML = '<p class="panel-hint">没有找到相关文字。</p>';
+        return;
+      }
+      // As VS Code's search view: a count, then the matches under their chapter, each a line of
+      // context with the match marked.
+      const summary = document.createElement("p");
+      summary.className = "search-summary";
+      const chapters = new Set(results.map(result => result.chapter)).size;
+      summary.textContent = `${results.length >= 500 ? "至少 " : ""}${results.length} 处结果，${chapters} 节`;
+      root.append(summary);
+      let group: HTMLElement | null = null, groupChapter = -1;
       for (const result of results) {
+        if (result.chapter !== groupChapter) {
+          groupChapter = result.chapter;
+          group = document.createElement("section");
+          group.className = "search-group";
+          const count = results.filter(item => item.chapter === result.chapter).length;
+          group.innerHTML = `<h4 class="search-group-title"><span>${escape(result.title)}</span><span class="search-group-count">${count}</span></h4>`;
+          root.append(group);
+        }
         const button = document.createElement("button");
         button.className = "search-result";
-        button.innerHTML = `<strong>${escape(result.title)}</strong><p>${escape(result.snippet)}</p>`;
-        button.onclick = () => this.load(result.chapter, 0, "", query);
-        root.append(button);
+        button.innerHTML = this.snippetHtml(result, query);
+        button.onclick = () => {
+          root.querySelector(".search-result[aria-current]")?.removeAttribute("aria-current");
+          button.setAttribute("aria-current", "true");
+          void this.jumpToResult(result, query);
+        };
+        group!.append(button);
       }
-      if (!results.length)
-        root.innerHTML = '<p class="panel-hint">没有找到相关文字。</p>';
     } catch (error) {
       this.hideSelection();
       root.textContent = errorMessage(error);
     }
+  }
+
+  /** A result's line: a little context before the match, the match marked, then what follows. */
+  snippetHtml(result: SearchResult, query: string): string {
+    const flat = (text: string) => text.replace(/\s+/g, " ");
+    if (result.match === undefined) return `<p>${escape(flat(result.snippet))}</p>`;
+    // Enough lead-in to recognise the place; the line ellipsises at its end.
+    const before = flat(result.before ?? "").trimStart();
+    const lead = before.length > 24 ? `…${before.slice(-24)}` : before;
+    return `<p>${escape(lead)}<mark>${escape(flat(result.match || query))}</mark>${escape(flat(result.after ?? ""))}</p>`;
+  }
+
+  /**
+   * Lands on a book-wide result: the very match (not just its chapter) is brought into view and
+   * flashed, so it is found on the page at a glance.
+   */
+  async jumpToResult(result: SearchResult, query: string): Promise<void> {
+    const hit: SearchHit = { query, occurrence: result.occurrence, before: result.before };
+    if (!this.isPdf() && this.doc && !this.loading && result.chapter === this.chapter) {
+      const range = this.locateHit(this.doc, hit);
+      if (range) {
+        this.navigationRevision = (this.navigationRevision ?? 0) + 1;
+        this.hideSelection();
+        this.revealRange(range);
+        this.flashHit(this.doc, range);
+        return;
+      }
+    }
+    this.landing = null;
+    await this.load(result.chapter, 0, "", hit);
+    const landing = this.landing as { doc: Document; range: Range } | null;
+    this.landing = null;
+    if (landing && landing.doc === this.doc) this.flashHit(landing.doc, landing.range);
+  }
+
+  /** The match a result means in the rendered chapter (see pickSpan). */
+  locateHit(doc: Document, hit: SearchHit): Range | null {
+    if (!doc.body) return null;
+    const index = textIndex(doc);
+    const spans = findSpans(index.text, hit.query);
+    const at = pickSpan(index.text, spans, hit);
+    return at < 0 ? null : spanRange(doc, index, spans[at]);
+  }
+
+  flashHit(doc: Document, range: Range): void {
+    if (this.flasher?.doc !== doc) {
+      this.flasher?.stopFlash();
+      this.flasher = new SearchHighlights(doc);
+    }
+    this.flasher.setTheme(readingPalette(this.settings?.theme).dark);
+    void this.flasher.flash(range, this.appSettings?.animations !== false);
+  }
+
+  /**
+   * Shows a found range. Paged: the page holding its start. Scrolled: a third of the way down,
+   * unless it is already in full view.
+   */
+  revealRange(range: Range): void {
+    const view = this.doc?.defaultView;
+    const rect = range.getBoundingClientRect();
+    if (!view) return;
+    if (this.settings.mode === "paged") {
+      this.revealRect(rect);
+      this.report();
+      return;
+    }
+    if (rect.top >= 0 && rect.bottom <= view.innerHeight) return;
+    view.scrollTo(0, Math.max(0, view.scrollY + rect.top - view.innerHeight / 3));
   }
 
   async navigate(href: string): Promise<void> {
@@ -1069,7 +1185,7 @@ export class Reader {
     chapter: number,
     ratio = 0,
     anchor = "",
-    query = "",
+    hit: SearchHit | null = null,
     annotationId = "",
     direction = 0,
     corner: Corner = "top",
@@ -1084,7 +1200,7 @@ export class Reader {
       this.hideSelection();
       const page = Math.min(chapter, this.book.chapters.length - 1);
       const annotation = annotationId ? this.annotations.find(item => item.id === annotationId) : undefined;
-      if (query) this.pdf.search(query, page);
+      if (hit) this.pdf.search(hit.query, page, true);
       else if (annotation) {
         this.pdf.clearSearch();
         this.pdf.reveal(annotation);
@@ -1106,7 +1222,7 @@ export class Reader {
     this.ratio = ratio;
     this.anchor = anchor;
     this.tocTarget = anchor ? { chapter: this.chapter, anchor } : null;
-    this.query = query;
+    this.searchHit = hit;
     this.annotationFocus = annotationId;
     this.loading = true;
     this.loadError = "";
@@ -1286,6 +1402,8 @@ export class Reader {
     this.reflowing = false;
     $("reader-loading").hidden = true;
     this.report();
+    // An open find bar finds in the new chapter too (it marks, the page stays where it opened).
+    this.findBar?.refresh();
     this.prepareMotion();
   }
 
@@ -1323,7 +1441,7 @@ export class Reader {
     if (!this.doc || this.settings?.mode !== "paged") { this.motion.prepare(surface, "none", ""); return; }
     const view = this.doc.defaultView!;
     this.motion.prepare(surface, this.pageEffect(),
-      `${this.generation}|${this.chapter}|${view.innerWidth}x${view.innerHeight}|${JSON.stringify(this.settings)}|${this.annotationRevision ?? 0}`,
+      `${this.generation}|${this.chapter}|${view.innerWidth}x${view.innerHeight}|${JSON.stringify(this.settings)}|${this.annotationRevision ?? 0}|${this.searchRevision}`,
       this.isDouble(), this.motionDuration());
   }
 
@@ -1350,6 +1468,7 @@ export class Reader {
     document.documentElement.style.setProperty("--pdf-underline-gap", `${pdfUnderlineOffset(this.appSettings)}px`);
     // Fills and underline inks follow the paper, and underlines their offset setting: repaint on a change.
     if (this.annotationLayer && this.annotationTheme !== this.annotationLook()) this.refreshAnnotations();
+    this.findBar?.retheme();
     if (this.appliedDocument === this.doc && sameReading(this.appliedReading ?? undefined, this.settings)) return;
     this.appliedDocument = this.doc;
     this.appliedReading = { ...this.settings };
@@ -1736,21 +1855,14 @@ export class Reader {
     if (anchor) {
       this.revealRect(anchor.getBoundingClientRect());
       this.anchor = "";
-    } else if (this.query) {
-      const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-      let node;
-      while ((node = walker.nextNode())) {
-        const position = node.textContent!.indexOf(this.query);
-        if (position >= 0) {
-          const range = doc.createRange();
-          range.setStart(node, position);
-          range.setEnd(node, position + this.query.length);
-          const rect = range.getBoundingClientRect();
-          this.revealRect(rect);
-          break;
-        }
+    } else if (this.searchHit) {
+      // The match itself, found across inline markup; jumpToResult flashes it once it shows.
+      const range = this.locateHit(doc, this.searchHit);
+      if (range) {
+        this.revealRect(range.getBoundingClientRect());
+        this.landing = { doc, range };
       }
-      this.query = "";
+      this.searchHit = null;
     } else if (this.annotationFocus) {
       const range = this.annotationLayer?.ranges.get(this.annotationFocus);
       const rect = range?.getBoundingClientRect();
@@ -2007,7 +2119,7 @@ export class Reader {
     }
     const next = this.chapter + direction;
     if (next >= 0 && next <= this.book!.chapters.length)
-      await this.load(next, direction > 0 ? 0 : 1, "", "", "", direction, corner, requestedAt);
+      await this.load(next, direction > 0 ? 0 : 1, "", null, "", direction, corner, requestedAt);
   }
 
   /** Two pages side by side need room; a narrow window falls back to one page. */
@@ -2063,9 +2175,16 @@ export class Reader {
       if (!event.repeat) call(event.key === "F11" ? "fullscreen" : "titlebar").catch(error => toast(errorMessage(error), "error"));
       return;
     }
-    if (event.ctrlKey && event.key.toLowerCase() === "f") {
+    // As in VS Code: Ctrl F finds on the page being read, Ctrl Shift F searches the whole book.
+    if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "f") {
       event.preventDefault();
-      this.openSearch();
+      if (event.shiftKey) this.openSearch(this.selectedQuery());
+      else this.openFind();
+      return;
+    }
+    if (event.key === "F3" && this.findBar?.isOpen) {
+      event.preventDefault();
+      this.findBar.step(event.shiftKey ? -1 : 1);
       return;
     }
     if (
@@ -2582,12 +2701,34 @@ export class Reader {
     }
   }
 
-  openSearch() {
+  /** Ctrl Shift F: the sidebar's book-wide search, seeded with the selected words if any. */
+  openSearch(seed = "") {
     this.tab("search");
     $("toc-panel").hidden = false;
     this.onReadingSetting?.({ showToc: true });
     this.setTocExpanded(true);
-    $<HTMLInputElement>("book-search-input").focus();
+    const input = $<HTMLInputElement>("book-search-input");
+    if (seed) {
+      this.hideSelection();
+      input.value = seed;
+      void this.search();
+    }
+    input.focus();
+    input.select();
+  }
+
+  /** Ctrl F: the find bar for the page being read, seeded like VS Code's from a short selection. */
+  openFind() {
+    if (!this.book) return;
+    const seed = this.selectedQuery();
+    if (seed) this.hideSelection();
+    this.findBar.open(seed);
+  }
+
+  /** The selected text as a query: one line, and short enough to be a phrase rather than a passage. */
+  selectedQuery(): string {
+    const text = this.selection?.text.replace(/\s+/g, " ").trim() ?? "";
+    return text.length <= 80 ? text : "";
   }
 
   /** Toolbar font stepper; the engine clamps the same 10-56 px range. */
@@ -2736,6 +2877,11 @@ export class Reader {
     this.showCorners("");
     this.hideSelection();
     this.hideNotePeek();
+    this.findBar?.close(false);
+    this.flasher?.stopFlash();
+    this.flasher = null;
+    this.landing = null;
+    this.searchHit = null;
     this.annotationLayer?.clear();
     this.annotationLayer = null;
     this.pdf?.close();

@@ -600,6 +600,10 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
+  // Esc closes the find bar before it leaves full screen.
+  if (event.key === "Escape" && !$("reader-view").hidden && reader.findBar.isOpen && !document.querySelector("dialog[open]")) {
+    event.preventDefault(); reader.findBar.close(); return;
+  }
   if (event.key === "Escape" && document.body.dataset.fullscreen === "true" && !document.querySelector("dialog[open]")) {
     event.preventDefault(); call("fullscreen", { enabled: false }).catch(error => toast(errorMessage(error), "error")); return;
   }
@@ -616,6 +620,12 @@ document.addEventListener("keydown", (event) => {
     if (!$("reader-view").hidden)
       reader.openSearch();
     else $("library-search").focus();
+    return;
+  }
+  // Ctrl F / Ctrl Shift F work from any field in the reader too (the sidebar search, the find bar).
+  if (event.ctrlKey && !event.altKey && event.key.toLowerCase() === "f" && !$("reader-view").hidden &&
+      !document.querySelector("dialog[open]")) {
+    reader.key(event);
     return;
   }
   if (document.querySelector("dialog[open]") || editing) return;

@@ -87,6 +87,9 @@ export class PdfView {
   /** The page-turn stage over the pages (see turnStage), made with the first animated turn. */
   private stage: { element: HTMLDivElement; frame: HTMLIFrameElement; doc: Promise<Document> } | null = null;
   private markFrame = 0;
+  private flashTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Find matches as pdf.js counts them (find-bar.ts); `pending` until all pages are searched. */
+  onFindCount?: (current: number, total: number, pending: boolean) => void;
   /** Where the pages a strip turn moves started (see stripTurn). */
   private stripBox: Box | null = null;
 
@@ -151,6 +154,14 @@ export class PdfView {
     const repaint = ({ pageNumber }: { pageNumber: number }) => this.repaint(pageNumber - 1);
     bus.on('textlayerrendered', repaint);
     bus.on('pagerendered', repaint);
+    // pdf.js FindState: FOUND 0, NOT_FOUND 1, WRAPPED 2, PENDING 3.
+    type FindCount = { matchesCount?: { current: number; total: number }; state?: number };
+    const count = ({ matchesCount, state }: FindCount) => {
+      // A running count carries no state: no matches yet is not "no results".
+      if (matchesCount) this.onFindCount?.(matchesCount.current, matchesCount.total, state === undefined || state === 3);
+    };
+    bus.on('updatefindmatchescount', count);
+    bus.on('updatefindcontrolstate', count);
     const ready = new Promise<void>(resolve => bus.on('pagesinit', () => resolve(), { once: true }));
     // pdf.js sizes every text-layer span by measuring it in a canvas tagged with the document's
     // /Lang, or with no language (TextLayer #getCtx). The spans must resolve fonts the same way;
@@ -522,15 +533,32 @@ export class PdfView {
       if (this.annotations.some(item => item.chapter === view.id - 1)) this.repaint(view.id - 1);
   }
 
-  /** Highlights every match of `query` and shows the first one on or after `page`. */
-  search(query: string, page: number): void {
+  /**
+   * Highlights every match of `query` and shows the first one on or after `page`. `flash` is a
+   * landing from the book-wide results: the match pulses once it is drawn (styles.css).
+   */
+  search(query: string, page: number, flash = false): void {
     if (!this.bus || !query) return;
     this.goto(page);
-    this.bus.dispatch('find', { source: this, type: '', query, caseSensitive: false, entireWord: false,
-      highlightAll: true, findPrevious: false, matchDiacritics: false });
+    this.findText(query, false, false);
+    clearTimeout(this.flashTimer);
+    this.container.toggleAttribute('data-search-flash', false);
+    if (!flash) return;
+    // Re-adding the attribute restarts the animation on the newly selected match.
+    void this.container.offsetWidth;
+    this.container.toggleAttribute('data-search-flash', true);
+    this.flashTimer = setTimeout(() => this.container.toggleAttribute('data-search-flash', false), 5000);
+  }
+
+  /** The Ctrl F find bar (find-bar.ts): a new search, or the next / previous match of it. */
+  findText(query: string, again: boolean, previous: boolean): void {
+    this.bus?.dispatch('find', { source: this, type: again ? 'again' : '', query, caseSensitive: false, entireWord: false,
+      highlightAll: true, findPrevious: previous, matchDiacritics: false });
   }
 
   clearSearch(): void {
+    clearTimeout(this.flashTimer);
+    this.container.toggleAttribute('data-search-flash', false);
     this.bus?.dispatch('findbarclose', { source: this });
   }
 

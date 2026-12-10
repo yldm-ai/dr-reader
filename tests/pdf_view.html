@@ -104,8 +104,20 @@ try {
 
   // In-book search jumps to the page with the match.
   view.goto(0);
-  view.search('lantern', 0);
+  view.search('lantern', 0, true);
   await until(() => view.position().page === 2 && document.querySelector('.textLayer .highlight'), 'search jumps to the match');
+  // A landing from the book-wide results pulses the match (styles.css pdf-search-flash).
+  check(view.container.hasAttribute('data-search-flash'), 'a book-wide landing flashes');
+  view.clearSearch();
+  check(!view.container.hasAttribute('data-search-flash'), 'clearing the search ends the flash');
+  // The Ctrl F find bar (find-bar.ts) counts pdf.js's matches.
+  let found = null;
+  view.onFindCount = (current, total, pending) => { if (!pending) found = { current, total }; };
+  view.findText('lantern', false, false);
+  await until(() => found?.total >= 1 && found.current >= 1, 'find counts the matches');
+  view.findText('no such words anywhere', false, false);
+  await until(() => found?.total === 0, 'find reports no matches');
+  view.onFindCount = undefined;
   view.clearSearch();
 
   // Annotations. The page text the anchors use is the text layer's, which must equal pdf.js's text

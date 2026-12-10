@@ -48,6 +48,9 @@ class Library
     // Visible characters per chapter (UTF-16 units, whitespace excluded) from the search text,
     // for estimating whole-book page counts without loading every chapter.
     Json chapter_lengths(const std::string &id) const;
+    // Chapter weights for whole-book reading progress (dr::reading_length), measured once and
+    // stored in book.json; empty for PDF books, whose pages count alike.
+    Json reading_lengths(const std::string &id);
     // The book as plain text for AI 问书's book search: {relative path, content} pairs, namely
     // "book/index.md" (title, chapter files, TOC mapped to files) and "book/chapters/NNNN.txt"
     // (1-based, from the import's search text). Nothing is sent anywhere by this call.
@@ -89,5 +92,6 @@ class Library
     void save_folder_index(const Json &index) const;
     void store(const std::string &id, const Json &book) const;
     void retitle_bookmarks(const std::string &id, const Json &book) const;
+    bool fill_reading_lengths(const std::string &id, Json &book) const;
 };
 } // namespace dr

@@ -503,6 +503,21 @@ int main()
             const auto counted = dr::count_words(text);
             require(counted.words == 2 && counted.cjk == 2 && counted.punctuation == 0,
                     "reading text keeps inline markup contiguous and skips ruby annotations, head and scripts");
+            {
+                // calibre's get_length: per-block lines of 70 characters (h1: 30, plus 2 margin
+                // lines), media as text, a nested block's tail with that block, at least a page.
+                pugi::xml_document cover;
+                cover.load_string("<html><body><p>封面</p></body></html>");
+                require(dr::reading_length(cover) == dr::reading_chars_per_page, "a short file weighs one page");
+                pugi::xml_document chapter;
+                const auto markup = "<html><head><title>标题标题</title></head><body><h1>标题</h1><p>" + std::string(7000, 'x') +
+                    "</p><p>x<img src=\"a.png\"/></p><div><p>yy</p>" + std::string(70, 'y') +
+                    "</div><svg:svg xmlns:svg=\"http://www.w3.org/2000/svg\"><svg:rect/></svg:svg><script>zzz</script></body></html>";
+                chapter.load_string(markup.c_str());
+                // h1 1+2, text 100, x+img 1001 -> 15, yy+tail 72 -> 2, svg 1000 -> 15 lines.
+                require(dr::reading_length(chapter) == 135 * 70,
+                        ("reading length follows calibre's line estimate: " + std::to_string(dr::reading_length(chapter))).c_str());
+            }
             const auto opf = root / "opf-metadata";
             dr::write_file(opf / "META-INF" / "container.xml", R"(<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>)");
             dr::write_file(opf / "OEBPS" / "content.opf", R"(<package xmlns="http://www.idpf.org/2007/opf" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><metadata>
@@ -657,6 +672,34 @@ int main()
         require(library.save_position(id, {{"chapter", 2}, {"ratio", 1}})["progress"] == 1, "completion page reaches 100 percent");
         require(dr::Library(root / "library").get(id)["position"]["chapter"] == 2, "completion survives restart");
         rejects([&] { library.save_position(id, {{"chapter", 3}, {"ratio", 0}}); }, "reject position beyond completion");
+        {
+            // Progress weighs chapters by reading length (calibre's get_length): a cover file
+            // weighs a page, not half the book.
+            const auto file = root / "library" / "books" / id / "book.json";
+            auto stored = dr::Json::parse(dr::read_file(file));
+            require(stored["chapters"][0].contains("readingLength") && stored["progressVersion"] == 1,
+                    "saving a position measures the chapters");
+            stored["chapters"][0]["readingLength"] = 2520;
+            stored["chapters"][1]["readingLength"] = 97480;
+            dr::write_file(file, stored.dump());
+            const double front = library.save_position(id, {{"chapter", 0}, {"ratio", 1}})["progress"];
+            const double inside = library.save_position(id, {{"chapter", 1}, {"ratio", 0.5}})["progress"];
+            require(std::abs(front - 0.0252) < 1e-9 && std::abs(inside - 0.5126) < 1e-9,
+                    ("progress weighted by chapter length: " + std::to_string(front) + ", " + std::to_string(inside)).c_str());
+            // A book read before weighting gets its stored percentage recomputed once, in place.
+            stored = dr::Json::parse(dr::read_file(file));
+            stored.erase("progressVersion");
+            stored["progress"] = 0.5;
+            stored["position"] = {{"chapter", 0}, {"ratio", 1.0}};
+            for (auto &chapter : stored["chapters"]) chapter.erase("readingLength");
+            dr::write_file(file, stored.dump());
+            const auto migrated = dr::Library(root / "library").get(id);
+            const double first = migrated["chapters"][0]["readingLength"], second = migrated["chapters"][1]["readingLength"];
+            require(migrated["position"]["chapter"] == 0 && migrated["position"]["ratio"] == 1.0 &&
+                        std::abs(migrated["progress"].get<double>() - first / (first + second)) < 1e-9 &&
+                        dr::Json::parse(dr::read_file(file))["progressVersion"] == 1,
+                    "stored progress is migrated to chapter weights");
+        }
         library.save_position(id, {{"chapter", 1}, {"ratio", 0.4}});
         {
             dr::Library reopened(root / "library");

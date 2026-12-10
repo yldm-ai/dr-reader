@@ -30,6 +30,14 @@ try {
   await until(() => frame.contentDocument?.querySelector('.book-card[data-book-id="pdf-fixture"]'), 'library');
   const doc = frame.contentDocument, win = frame.contentWindow;
   const probe = () => win.nativeProbe.data;
+  // pdf.js's viewer stylesheet arrives with the first PDF; it must not restyle the library
+  // (its own `.sidebar` rule once turned the sidebar into a white or dark box).
+  const sidebarLook = () => {
+    const style = win.getComputedStyle(doc.querySelector('aside.sidebar'));
+    return ['backgroundColor', 'borderTopWidth', 'borderRadius', 'boxShadow', 'width', 'colorScheme'].map(key => `${key}=${style[key]}`).join('; ');
+  };
+  doc.body.dataset.theme = 'sepia';
+  const libraryLook = sidebarLook();
   doc.querySelector('.book-card[data-book-id="pdf-fixture"]').click();
   const layer = n => doc.querySelector(`#pdf-view .page[data-page-number="${n}"] .textLayer`);
   await until(() => layer(1)?.querySelector('span'), 'the first page and its text layer');
@@ -152,6 +160,13 @@ try {
   doc.querySelector('[data-tab="notes"], #tab-notes')?.click();
   doc.querySelector('#notes-content .note-entry').click();
   await until(() => doc.getElementById('reader-location').textContent.startsWith('第 1'), 'the notes list opens the page');
+
+  // Back in the library, the sidebar looks as it did before the PDF.
+  doc.getElementById('back-library').click();
+  await until(() => !doc.getElementById('library-view').hidden, 'library');
+  doc.body.dataset.theme = 'sepia';
+  check(sidebarLook() === libraryLook, `library sidebar after a PDF: ${sidebarLook()} (was ${libraryLook})`);
+  check(doc.getElementById('pdfjs-viewer-styles')?.textContent.startsWith('@scope (.pdf-view)'), 'pdf.js styles are scoped to the PDF view');
 
   document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS pdf reader annotations';
 } catch (error) {

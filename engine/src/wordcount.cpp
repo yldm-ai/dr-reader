@@ -1,5 +1,6 @@
 #include "dr/wordcount.h"
 #include "dr/splitter.h"
+#include <algorithm>
 #include <functional>
 #include <unordered_set>
 // The counting rule follows calibre's src/calibre/utils/wordcount.py (get_wordcount): East Asian
@@ -143,5 +144,87 @@ std::string reading_text(pugi::xml_node node)
     };
     visit(node);
     return out;
+}
+// An independent implementation of calibre's viewer length (src/calibre/library/page_count.py:
+// get_length, get_line_count, count_line, count_char; the character rule is count_chars in
+// src/calibre/utils/speedup.c). Each block element is laid out as lines of 70 characters
+// (h1–h6: 30–70, plus blank lines around them); a block's text is its own text, that of its
+// inline descendants and the text right after it (its lxml "tail"), not that of nested blocks.
+// Code points up to U+0020 do not count; <img> and <svg> count 1000, <video> 2000; script,
+// style, noscript and title text is skipped. Every file is at least a page of 36 lines.
+uint64_t reading_length(pugi::xml_node document)
+{
+    static const std::unordered_set<std::string> blocks = {
+        "address", "article", "aside", "audio", "blockquote", "body", "canvas", "col", "colgroup", "dd",
+        "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4",
+        "h5", "h6", "header", "hgroup", "hr", "li", "svg", "noscript", "ol", "output", "p", "pre",
+        "script", "section", "style", "table", "tbody", "td", "tfoot", "th", "thead", "tr", "ul"};
+    const auto name_of = [](pugi::xml_node n) {
+        auto name = local_name(n);
+        for (auto &c : name)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+        return name;
+    };
+    const auto is_text = [](pugi::xml_node n) { return n.type() == pugi::node_pcdata || n.type() == pugi::node_cdata; };
+    const auto is_block = [&](pugi::xml_node n) { return n.type() == pugi::node_element && blocks.contains(name_of(n)); };
+    const auto significant = [](const char *utf8) {
+        uint64_t count = 0;
+        // Every code point except U+0000–U+0020 counts; UTF-8 continuation bytes are skipped.
+        for (auto *p = reinterpret_cast<const unsigned char *>(utf8); *p; ++p)
+            if ((*p & 0xc0) != 0x80 && *p > 32) ++count;
+        return count;
+    };
+    // Text right after an element, up to the next element or comment, belongs to that element.
+    const auto tail = [&](pugi::xml_node n) {
+        uint64_t count = 0;
+        for (auto next = n.next_sibling(); next && is_text(next); next = next.next_sibling())
+            count += significant(next.value());
+        return count;
+    };
+    // The characters of `n` within its block: its text and its non-block descendants with their
+    // tails (text children here). A block adds its own tail, as calibre's count_char does.
+    std::function<uint64_t(pugi::xml_node)> chars = [&](pugi::xml_node n) {
+        const auto name = name_of(n);
+        uint64_t count = 0;
+        if (name == "img" || name == "svg") count += 1000;
+        else if (name == "video") count += 2000;
+        const bool ignored = name == "script" || name == "style" || name == "noscript" || name == "title";
+        bool after_block = false;
+        for (auto child : n.children())
+        {
+            if (is_text(child))
+            {
+                // The tail of a nested block is counted with that block.
+                if (!ignored && !after_block) count += significant(child.value());
+                continue;
+            }
+            after_block = is_block(child);
+            if (child.type() == pugi::node_element && !after_block) count += chars(child);
+        }
+        return count;
+    };
+    uint64_t lines = 0;
+    std::function<void(pugi::xml_node)> visit = [&](pugi::xml_node n) {
+        for (auto child : n.children())
+        {
+            if (child.type() != pugi::node_element) continue;
+            const auto name = name_of(child);
+            if (blocks.contains(name))
+            {
+                uint64_t width = 70, margin = 0;
+                if (name.size() == 2 && name[0] == 'h' && name[1] >= '1' && name[1] <= '6')
+                {
+                    const int level = name[1] - '0';
+                    width = level <= 5 ? 20 + 10 * level : 70;
+                    margin = level <= 5 ? 2 : 1;
+                }
+                const auto count = (chars(child) + tail(child) + width - 1) / width;
+                if (count) lines += count + margin;
+            }
+            visit(child);
+        }
+    };
+    visit(document);
+    return std::max<uint64_t>(reading_chars_per_page, lines * 70);
 }
 } // namespace dr

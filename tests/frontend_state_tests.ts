@@ -5,7 +5,8 @@ import { ChapterCache } from '../web/chapter-cache.ts';
 import { sameReading } from '../web/settings-state.ts';
 import { pageMargins, pageClickDirection, pageCorner } from '../web/reading-layout.ts';
 import { DEFAULT_PALETTE, normalizeColor, paint, pushColor } from '../web/highlight-colors.ts';
-import { bookPages, chapterTextLength } from '../web/book-pages.ts';
+import { bookPages, bookProgress, chapterTextLength, progressPosition } from '../web/book-pages.ts';
+import { scopeStylesheet } from '../web/scoped-css.ts';
 import { htmlFromXhtml } from '../web/xhtml.ts';
 import { materialPaths } from '../web/material-icons.ts';
 import { configureIconFonts, icon, fluentGlyph } from '../web/icons.ts';
@@ -48,6 +49,26 @@ test('whole-book pages use exact counts for read chapters and estimate the rest'
     { current: 5, total: 14, estimated: true });
   assert.deepEqual(bookPages({ chars: [200, 200], exact: new Map([[0, 2], [1, 2]]), chapter: 1, page: 1, fallbackPerPage: 50 }),
     { current: 4, total: 4, estimated: false });
+});
+
+test('whole-book progress weighs chapters by reading length, and the slider maps back', () => {
+  // Cover, title page and copyright file (one page each), then two long chapters.
+  const lengths = [2520, 2520, 2520, 50000, 50000];
+  assert.equal(bookProgress(lengths, 5, 2, 1), 7560 / 107560, 'front matter is a few percent, not 60 %');
+  assert.equal(bookProgress(lengths, 5, 3, 0.5), (7560 + 25000) / 107560);
+  assert.equal(bookProgress(undefined, 5, 2, 1), 0.6, 'without weights each chapter counts the same');
+  assert.equal(bookProgress([1, 2], 5, 1, 0), 0.2, 'partial weights are not used');
+  const back = progressPosition(lengths, 5, (7560 + 25000) / 107560);
+  assert.ok(back.chapter === 3 && Math.abs(back.ratio - 0.5) < 1e-9);
+  assert.deepEqual(progressPosition(lengths, 5, 1), { chapter: 5, ratio: 0 }, 'the end of the slider is the completion page');
+  assert.deepEqual(progressPosition(undefined, 4, 0.5), { chapter: 2, ratio: 0 });
+});
+
+test('third-party viewer styles are confined to their view', () => {
+  const css = scopeStylesheet(':root { color-scheme: light dark; --a: 1px; }\n.sidebar { background: #23222b; }', '#pdf-view');
+  assert.ok(css.startsWith('@scope (#pdf-view) {'));
+  assert.ok(!css.includes(':root') && css.includes(':scope { color-scheme: light dark; --a: 1px; }'));
+  assert.ok(css.trimEnd().endsWith(':scope { color-scheme: inherit; }\n}'), 'the scope root keeps the app colour scheme');
 });
 
 test('font choices distinguish saved values from labels and preserve missing current fonts', () => {

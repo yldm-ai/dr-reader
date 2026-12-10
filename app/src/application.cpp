@@ -637,7 +637,8 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
                 else if (method == "search")
                     result = library_.search(params.at("id"), params.at("query"));
                 else if (method == "book.stats")
-                    result = {{"chars", library_.chapter_lengths(params.at("id"))}};
+                    result = {{"chars", library_.chapter_lengths(params.at("id"))},
+                              {"lengths", library_.reading_lengths(params.at("id"))}};
                 else if (method == "book.info")
                     result = library_.info(params.at("id"));
                 else if (method == "pdf.text")

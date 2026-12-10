@@ -5,7 +5,12 @@
 // that page the view is.
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import { EventBus, PDFFindController, PDFLinkService, PDFViewer, ScrollMode, SpreadMode } from 'pdfjs-dist/web/pdf_viewer.mjs';
-import 'pdfjs-dist/web/pdf_viewer.css';
+import viewerStyles from 'pdfjs-dist/web/pdf_viewer.css?inline';
+import { installScopedStylesheet } from './scoped-css.ts';
+
+// pdf.js's viewer styles apply inside the PDF view only (see scoped-css.ts): globally they
+// restyled the library sidebar once a PDF had been opened.
+installScopedStylesheet('pdfjs-viewer-styles', viewerStyles, '.pdf-view');
 
 /**
  * The document's /Lang as pdf.js's text layer sees it: a page's text content carries it

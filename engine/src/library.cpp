@@ -59,6 +59,32 @@ Json with_private_shelf(Json shelves)
     shelves.insert(shelves.begin(), shelf);
     return shelves;
 }
+// 1: progress weighted by chapter reading length (Library::fill_reading_lengths).
+constexpr int progress_version = 1;
+// Whole-book progress at a position. As in calibre's viewer (src/pyj/read_book/iframe.pyj,
+// calculate_progress_frac), the reading length of the chapters before plus the current chapter's
+// length times the position, over the length of all chapters; a cover or copyright file weighs a
+// page, not a whole chapter. PDF pages, and chapters without a measured length, count alike.
+// The completion page after the last chapter is 100 %, and content never quite reaches it.
+double book_progress(const Json &book, int chapter, double ratio)
+{
+    const auto &chapters = book.at("chapters");
+    const auto count = chapters.size();
+    if (static_cast<size_t>(chapter) >= count) return 1.0;
+    double progress = (chapter + ratio) / static_cast<double>(count);
+    double before = 0, total = 0;
+    bool measured = true;
+    for (size_t i = 0; i < count && measured; ++i)
+    {
+        measured = chapters[i].contains("readingLength");
+        const double length = measured ? chapters[i]["readingLength"].get<double>() : 0;
+        if (i < static_cast<size_t>(chapter)) before += length;
+        total += length;
+    }
+    if (measured && total > 0)
+        progress = (before + chapters[chapter]["readingLength"].get<double>() * ratio) / total;
+    return std::min(0.999, progress);
+}
 int64_t now()
 {
     return std::chrono::duration_cast<std::chrono::seconds>(
@@ -144,8 +170,48 @@ Json Library::get(const std::string &id) const
         book["bookmarkSectionVersion"] = bookmark_section_version;
         store(id, book);
     }
+    // Progress used to count every chapter file alike; a book already started gets the stored
+    // percentage recomputed from its saved position by text length. The position is unchanged.
+    if (book.value("progressVersion", 0) < progress_version)
+    {
+        if (book.value("position", Json::object()).contains("chapter") && book.value("format", std::string()) != "PDF")
+        {
+            fill_reading_lengths(id, book);
+            const auto &position = book["position"];
+            book["progress"] = book_progress(book, position.value("chapter", 0), position.value("ratio", 0.0));
+        }
+        book["progressVersion"] = progress_version;
+        store(id, book);
+    }
     book["bookmarks"]=annotations_->bookmarks(id);
     return book;
+}
+// Chapter weights for reading progress (see reading_length), measured once from the chapter
+// files and kept in book.json as chapters[i].readingLength. Returns whether any was added.
+bool Library::fill_reading_lengths(const std::string &id, Json &book) const
+{
+    if (book.value("format", std::string()) == "PDF") return false;
+    bool changed = false;
+    for (auto &chapter : book["chapters"])
+    {
+        if (chapter.contains("readingLength")) continue;
+        uint64_t length = reading_chars_per_page;
+        try
+        {
+            const auto markup = read_file(book_path(id) / "content" / path8(chapter.at("href").get<std::string>()));
+            pugi::xml_document doc;
+            const auto xml = xml_compatible_entities(markup);
+            if (!doc.load_buffer(xml.data(), xml.size()))
+                parse_html_soup(markup, doc);
+            length = reading_length(doc);
+        }
+        catch (const std::exception &)
+        {
+        }
+        chapter["readingLength"] = length;
+        changed = true;
+    }
+    return changed;
 }
 // Bookmarks used to be named after their chapter file's first heading, which is wrong when one
 // file holds several TOC sections. Only names still equal to that automatic title are replaced,
@@ -524,8 +590,9 @@ Json Library::save_position(const std::string &id, const Json &position)
         throw std::runtime_error("无效阅读位置");
     ratio = std::clamp(ratio, 0.0, 1.0);
     book["position"] = {{"chapter", chapter}, {"ratio", ratio}};
-    book["progress"] = static_cast<size_t>(chapter) == book["chapters"].size() ? 1.0
-        : std::min(0.999, (chapter + ratio) / static_cast<double>(book["chapters"].size()));
+    fill_reading_lengths(id, book);
+    book["progress"] = book_progress(book, chapter, ratio);
+    book["progressVersion"] = progress_version;
     book["lastRead"] = now();
     store(id, book);
     return book;
@@ -611,6 +678,16 @@ Json Library::chapter_lengths(const std::string &id) const
         }
         lengths.push_back(count);
     }
+    return lengths;
+}
+Json Library::reading_lengths(const std::string &id)
+{
+    auto book = get(id);
+    Json lengths = Json::array();
+    if (book.value("format", std::string()) == "PDF") return lengths;
+    if (fill_reading_lengths(id, book)) store(id, book);
+    for (const auto &chapter : book["chapters"])
+        lengths.push_back(chapter.at("readingLength"));
     return lengths;
 }
 std::string Library::agent_chapter_file(size_t index)

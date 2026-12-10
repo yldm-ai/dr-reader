@@ -22,7 +22,7 @@ import { prewarmPageImages } from "./page-images.ts";
 import { icon } from "./icons.ts";
 import { OverlayScrollbar } from "./scrollbar.ts";
 import { ColorPicker } from "./color-picker.ts";
-import { bookPages, chapterTextLength } from "./book-pages.ts";
+import { bookPages, bookProgress, chapterTextLength, progressLabel, progressPosition } from "./book-pages.ts";
 import { htmlFromXhtml } from "./xhtml.ts";
 import { pdfTocHref, tocAnchor, tocSelectionIndex } from "./toc-selection.ts";
 import { AgentChat } from "./agent-chat.ts";
@@ -47,7 +47,9 @@ type MarkStyle = Exclude<AnnotationStyle, "note">;
  * PDF, `pages` is the selection anchored page by page (a passage can cross a page break).
  */
 interface Selection { range: Range; text: string; annotationId: string; pinned?: boolean; pages?: PageAnchor[] }
-interface BookStats { bookId: string; chars: (number | undefined)[]; exact: Map<number, number>; layout: string; failed?: boolean }
+interface BookStats { bookId: string; chars: (number | undefined)[]; exact: Map<number, number>; layout: string; failed?: boolean;
+  /** Chapter weights for whole-book progress, from the engine (Library::reading_lengths). */
+  lengths?: number[] }
 /** One match of the book-wide search (Library::search): its chapter, index there and context. */
 interface SearchResult { chapter: number; title: string; snippet: string; occurrence?: number; before?: string; match?: string; after?: string }
 /** `chapter` defaults to the annotation's own (when editing one), else the chapter being read. */
@@ -274,16 +276,19 @@ export class Reader {
     area.addEventListener("click", event => this.consumeDismissedTap(event), true);
     area.addEventListener("click", event => { if (event.target === area) this.pageTap(event, area.clientWidth, area.getBoundingClientRect().left); });
     $<HTMLButtonElement>("add-bookmark").onclick = () => this.bookmark();
-    $<HTMLInputElement>("reading-progress").onchange = () => {
+    const progressBar = $<HTMLInputElement>("reading-progress");
+    // While dragging, the bar and the percentage follow the pointer; the book moves on release.
+    progressBar.oninput = () => {
+      progressBar.dataset.dragging = "true";
+      this.showProgressFill(progressBar);
+      $("reader-percent").textContent = progressLabel(Number(progressBar.value) / 1000);
+    };
+    progressBar.onchange = () => {
+      delete progressBar.dataset.dragging;
       if (!this.book) return;
-      const value =
-        (Number($<HTMLInputElement>("reading-progress").value) / 1000) *
-        this.book.chapters.length;
-      const chapter = Math.min(
-        this.book.chapters.length,
-        Math.floor(value),
-      );
-      this.load(chapter, Math.min(1, value - chapter));
+      const { chapter, ratio } = progressPosition(this.isPdf() ? undefined : this.progressWeights(), this.book.chapters.length,
+        Number(progressBar.value) / 1000);
+      this.load(chapter, ratio);
     };
     document
       .querySelectorAll<HTMLElement>("[data-tab]")
@@ -746,8 +751,7 @@ export class Reader {
     const shown = pages.length > 1 ? `${pages[0] + 1}–${pages[1] + 1}` : `${pages[0] + 1}`;
     $("page-indicator").textContent = `${shown} / ${total}`;
     $("reader-location").textContent = `第 ${shown} / ${total} 页`;
-    $("reader-percent").textContent = `${last ? 100 : Math.min(99, Math.round(progress * 100))}%`;
-    $<HTMLInputElement>("reading-progress").value = String(Math.round(progress * 1000));
+    this.showProgress(last ? 1 : progress);
     $<HTMLButtonElement>("prev-page").disabled = this.chapter === 0 && this.ratio <= 0;
     $<HTMLButtonElement>("next-page").disabled = last && this.settings?.mode === "paged";
     $("book-pages").hidden = true;
@@ -1824,13 +1828,42 @@ export class Reader {
     const stats: BookStats = { bookId: book.id, chars: Array<number | undefined>(book.chapters.length).fill(undefined).concat(0), exact: new Map([[book.chapters.length, 1]]), layout: "" };
     this.bookStats = stats;
     try {
-      const { chars } = await call<{ chars?: number[] }>("book.stats", { id: book.id });
-      if (this.bookStats !== stats || !Array.isArray(chars)) return;
+      const { chars, lengths } = await call<{ chars?: number[]; lengths?: number[] }>("book.stats", { id: book.id });
+      if (this.bookStats !== stats) return;
+      if (Array.isArray(lengths) && lengths.length === book.chapters.length) {
+        stats.lengths = lengths;
+        if (this.book?.id === book.id && !this.isPdf() && this.doc && !this.loading) this.report();
+      }
+      if (!Array.isArray(chars)) return;
       chars.forEach((length, index) => { stats.chars[index] ??= length; });
       this.reportBookPages();
     } catch {
       if (this.bookStats === stats) { stats.failed = true; this.reportBookPages(); }
     }
+  }
+
+  /**
+   * The footer's whole-book progress: the percentage (100 only at the end, 1 here) and the bar,
+   * whose filled part the stylesheet draws from --fill. Not while the reader drags the bar.
+   */
+  showProgress(progress: number) {
+    const bar = $<HTMLInputElement>("reading-progress");
+    if (bar.dataset.dragging === "true") return;
+    bar.value = String(Math.round(Math.min(1, progress) * 1000));
+    this.showProgressFill(bar);
+    $("reader-percent").textContent = progressLabel(progress);
+  }
+
+  showProgressFill(bar: HTMLInputElement) {
+    bar.style.setProperty("--fill", `${Number(bar.value) / 10}%`);
+  }
+
+  /** Chapter weights for whole-book progress: from book.stats, else as stored with the book. */
+  progressWeights(): number[] | undefined {
+    if (!this.book) return undefined;
+    if (this.bookStats?.bookId === this.book.id && this.bookStats.lengths) return this.bookStats.lengths;
+    const stored = this.book.chapters.map(chapter => chapter.readingLength);
+    return stored.every(length => typeof length === "number") ? stored as number[] : undefined;
   }
 
   reportBookPages() {
@@ -1958,15 +1991,14 @@ export class Reader {
     if (this.atEnd()) this.ratio = 1;
     this.activeToc();
     const progress = this.atEnd() ? 1 : Math.min(.999,
-      (this.chapter + this.ratio) / this.book.chapters.length);
+      bookProgress(this.progressWeights(), this.book.chapters.length, this.chapter, this.ratio));
     $("page-indicator").textContent =
       this.settings.mode === "paged"
         ? `${this.page + 1} / ${this.pages}`
         : `本节 ${Math.round(this.ratio * 100)}%`;
     $("reader-location").textContent =
       this.atEnd() ? "全书完" : `第 ${this.chapter + 1} / ${this.book.chapters.length} 节`;
-    $("reader-percent").textContent = `${this.atEnd() ? 100 : Math.min(99, Math.round(progress * 100))}%`;
-    $<HTMLInputElement>("reading-progress").value = String(Math.round(progress * 1000));
+    this.showProgress(progress);
     $<HTMLButtonElement>("prev-page").disabled = this.chapter === 0 && this.ratio <= 0;
     $<HTMLButtonElement>("next-page").disabled =
       this.atEnd();

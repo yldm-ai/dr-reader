@@ -3,7 +3,8 @@
 import type { ReadingSettings, Theme } from './settings-state.ts';
 import type { IconFontGlyphs } from './icons.ts';
 
-export interface Chapter { href: string; title: string }
+/** readingLength: the chapter's weight in whole-book progress, once the engine has measured it. */
+export interface Chapter { href: string; title: string; readingLength?: number }
 export interface TocEntry { href: string; title: string; depth?: number }
 export interface Bookmark { chapter: number; ratio: number; title?: string }
 export interface ReadingPosition { chapter: number; ratio: number }

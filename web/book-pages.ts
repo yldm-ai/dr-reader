@@ -13,6 +13,58 @@ export function chapterTextLength(html: string): number {
     .replace(/\s+/g, '').length;
 }
 
+/**
+ * Whole-book reading fraction with chapters weighted by their reading length (the engine's
+ * book_progress, after calibre's read_book/iframe.pyj calculate_progress_frac): the weights
+ * before the chapter plus its weight times the position, over all weights. A cover or copyright
+ * file then weighs about a page instead of a whole chapter. Without weights for every chapter
+ * (PDF pages, or before book.stats answers), each chapter counts the same.
+ */
+export function bookProgress(chars: readonly (number | undefined)[] | undefined, count: number,
+  chapter: number, ratio: number): number {
+  const equal = (chapter + ratio) / Math.max(1, count);
+  if (!chars || chars.length < count) return equal;
+  let before = 0, total = 0;
+  for (let index = 0; index < count; index++) {
+    const length = chars[index];
+    if (length === undefined) return equal;
+    if (index < chapter) before += length;
+    total += length;
+  }
+  return total > 0 ? (before + (chars[chapter] ?? 0) * ratio) / total : equal;
+}
+
+/** The footer percentage: 100 % is kept for the end of the book, so content shows at most 99 %. */
+export function progressLabel(progress: number): string {
+  return `${progress >= 1 ? 100 : Math.min(99, Math.round(progress * 100))}%`;
+}
+
+/** The chapter and in-chapter ratio at a whole-book fraction: the inverse of bookProgress. */
+export function progressPosition(chars: readonly (number | undefined)[] | undefined, count: number,
+  fraction: number): { chapter: number; ratio: number } {
+  fraction = Math.min(1, Math.max(0, fraction));
+  const equal = () => {
+    const value = fraction * count, chapter = Math.min(count, Math.floor(value));
+    return { chapter, ratio: Math.min(1, value - chapter) };
+  };
+  if (!chars || chars.length < count) return equal();
+  let total = 0;
+  for (let index = 0; index < count; index++) {
+    if (chars[index] === undefined) return equal();
+    total += chars[index]!;
+  }
+  if (total <= 0) return equal();
+  if (fraction >= 1) return { chapter: count, ratio: 0 };
+  const target = fraction * total;
+  let before = 0;
+  for (let index = 0; index < count; index++) {
+    const length = chars[index]!;
+    if (length > 0 && target < before + length) return { chapter: index, ratio: (target - before) / length };
+    before += length;
+  }
+  return { chapter: count - 1, ratio: 1 };
+}
+
 export interface BookPagesInput {
   /** Text length per chapter; undefined until that chapter has been read. */
   chars: (number | undefined)[];

@@ -46,7 +46,7 @@ export interface Annotation extends TextAnchor {
 export interface Dictionary { id: string; name: string; url: string; enabled: boolean }
 export type SelectionAction = 'highlight' | 'underline' | 'note' | 'copy' | 'search' | 'dictionary' | 'drDict' | 'ask';
 /** Local agent CLIs that can answer questions about the book. */
-export type AgentId = 'codex' | 'claude' | 'opencode' | 'doubao' | 'workbuddy' | 'custom';
+export type AgentId = 'codex' | 'claude' | 'opencode' | 'doubao' | 'workbuddy' | 'pi' | 'custom';
 export type AgentChoice = 'auto' | AgentId;
 /** A model an agent CLI reports (`agent.models`); `id` is what its `--model` takes. */
 export interface AgentModelInfo {

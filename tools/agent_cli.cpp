@@ -1,6 +1,6 @@
 // Runs one reading-assistance question through the app's AgentRunner, for checking a locally
 // installed agent CLI end to end.
-// Usage: dr-agent <codex|claude|opencode|doubao|workbuddy|custom> [model] [--cancel-after <ms>] < prompt.txt
+// Usage: dr-agent <codex|claude|opencode|doubao|workbuddy|pi|custom> [model] [--cancel-after <ms>] < prompt.txt
 //        dr-agent <agent> --models
 //        --path <exe> uses that executable instead of searching (required for custom)
 //        --effort <level> sets the reasoning effort
@@ -19,7 +19,7 @@ int wmain(int argc, wchar_t **argv)
     SetConsoleOutputCP(CP_UTF8);
     if (argc < 2)
     {
-        std::cerr << "usage: dr-agent <codex|claude|opencode|doubao|workbuddy|custom> [--path <exe>] [model] < prompt\n";
+        std::cerr << "usage: dr-agent <codex|claude|opencode|doubao|workbuddy|pi|custom> [--path <exe>] [model] < prompt\n";
         return 2;
     }
     auto narrow = [](const wchar_t *text) {

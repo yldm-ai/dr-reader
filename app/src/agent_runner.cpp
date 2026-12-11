@@ -463,6 +463,11 @@ void AgentRunner::execute(std::shared_ptr<Run> run, AgentExecutable agent, std::
     try
     {
         AgentStream stream(agent.kind);
+        if (tools.web && !agent_supports_web(agent.kind))
+        {
+            sink_({run->request, AgentUpdate::Type::Status, label + " 没有联网工具，本次不联网"});
+            tools.web = false;
+        }
         ProcessSpec spec{agent, agent_arguments(agent.kind, model, effort, codex_servers(agent.kind), tools)};
         spec.tools = tools;
         // Codex and opencode run as servers: stdin stays open for the conversation, and the

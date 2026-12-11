@@ -36,6 +36,7 @@ std::optional<AgentKind> agent_kind(std::string_view name)
     if (name == "opencode") return AgentKind::OpenCode;
     if (name == "doubao") return AgentKind::Doubao;
     if (name == "workbuddy") return AgentKind::WorkBuddy;
+    if (name == "pi") return AgentKind::Pi;
     if (name == "custom") return AgentKind::Custom;
     return std::nullopt;
 }
@@ -48,6 +49,7 @@ const char *agent_id(AgentKind kind)
     case AgentKind::OpenCode: return "opencode";
     case AgentKind::Doubao: return "doubao";
     case AgentKind::WorkBuddy: return "workbuddy";
+    case AgentKind::Pi: return "pi";
     case AgentKind::Custom: return "custom";
     }
     return "custom";
@@ -71,6 +73,7 @@ const char *agent_label(AgentKind kind)
     case AgentKind::OpenCode: return "opencode";
     case AgentKind::Doubao: return "豆包";
     case AgentKind::WorkBuddy: return "WorkBuddy";
+    case AgentKind::Pi: return "pi";
     case AgentKind::Custom: return "自定义 CLI";
     }
     return "自定义 CLI";
@@ -78,6 +81,10 @@ const char *agent_label(AgentKind kind)
 bool agent_streams_json(AgentKind kind)
 {
     return kind == AgentKind::Claude || kind == AgentKind::WorkBuddy || kind == AgentKind::Custom;
+}
+bool agent_supports_web(AgentKind kind)
+{
+    return kind != AgentKind::Pi;
 }
 void validate_agent_path(const std::filesystem::path &path)
 {
@@ -164,6 +171,19 @@ std::vector<std::string> agent_arguments(AgentKind kind, std::string_view model,
         args = {"acp", "serve", "--permission-mode", "plan"};
         if (!model.empty()) args.insert(args.end(), {"--model", std::string(model)});
         if (!effort.empty()) args.insert(args.end(), {"--effort", std::string(effort)});
+        break;
+    case AgentKind::Pi:
+        // Print mode with the JSON event stream, nothing saved, and none of the user's extensions,
+        // MCP servers, skills, prompt templates or AGENTS.md / CLAUDE.md; project-local files are
+        // not trusted and no update check runs. Book search opens only pi's read-only tools; pi
+        // has no web tools, so `tools.web` has nothing to open. Its settings and auth stay on:
+        // they hold the user's providers, keys and default model.
+        args = {"-p", "--mode", "json", "--no-session", "--no-extensions", "--no-mcp", "--no-skills",
+                "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-approve", "--offline"};
+        if (tools.book) args.insert(args.end(), {"--tools", "read,grep,find,ls"});
+        else args.push_back("--no-tools");
+        if (!model.empty()) args.insert(args.end(), {"--model", std::string(model)});
+        if (!effort.empty()) args.insert(args.end(), {"--thinking", std::string(effort)});
         break;
     }
     return args;
@@ -290,6 +310,7 @@ std::string AgentStream::start(std::string prompt, std::string model, std::strin
     {
     case AgentKind::Claude:
     case AgentKind::WorkBuddy:
+    case AgentKind::Pi:
     case AgentKind::Custom: return std::exchange(prompt_, {});
     case AgentKind::Codex:
         send(CodexInitialize, "initialize", R"({"clientInfo":{"name":"dr-reader","version":"0.1.0"},"capabilities":{}})");
@@ -392,6 +413,39 @@ std::vector<AgentEvent> AgentStream::line(std::string_view text)
             }
         }
         else if (type == "error") last_error_ = string_at(child(event, "error"), "message");
+        break;
+    }
+    case AgentKind::Pi:
+    {
+        const auto &message = child(event, "message");
+        const bool assistant = string_at(message, "role") == "assistant";
+        if (type == "message_start" && assistant) new_message_ = true;
+        else if (type == "message_update")
+        {
+            // Thinking deltas stay out of the answer; each assistant message is a new paragraph.
+            const auto &update = child(event, "assistantMessageEvent");
+            if (string_at(update, "type") == "text_delta")
+                if (auto delta = string_at(update, "delta"); !delta.empty()) append(events, std::move(delta), std::exchange(new_message_, false));
+        }
+        else if (type == "message_end" && assistant)
+        {
+            stop_reason_ = string_at(message, "stopReason");
+            if (stop_reason_ == "error" || stop_reason_ == "aborted") last_error_ = string_at(message, "errorMessage");
+        }
+        else if (type == "tool_execution_start") events.push_back({AgentEvent::Type::Status, "正在检索全书…"});
+        else if (type == "auto_retry_start")
+        {
+            auto attempt = event.value("attempt", 0);
+            events.push_back({AgentEvent::Type::Status, "模型服务暂时不可用，正在重试（第 " + std::to_string(attempt) + " 次）"});
+        }
+        else if (type == "auto_retry_end" && !event.value("success", true)) last_error_ = string_at(event, "finalError");
+        else if (type == "agent_settled")
+        {
+            // pi has no more automatic work: the last assistant message decides.
+            if (event.value("aborted", false)) fail(events, "已停止回答");
+            else if (stop_reason_ == "stop" || stop_reason_ == "length") succeeded_ = true;
+            else fail(events, !last_error_.empty() ? last_error_ : "pi 没有完成回答");
+        }
         break;
     }
     case AgentKind::Codex:
@@ -513,6 +567,10 @@ std::vector<std::string> AgentModelProbe::arguments(const std::vector<std::strin
         break;
     case AgentKind::OpenCode: args = {"models", "--verbose"}; break;
     case AgentKind::Doubao: args = {"model", "list", "--json"}; break;
+    case AgentKind::Pi:
+        args = {"--mode", "rpc", "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--no-skills",
+                "--no-prompt-templates", "--no-context-files", "--no-themes", "--no-approve", "--offline"};
+        break;
     }
     return args;
 }
@@ -530,6 +588,11 @@ std::string AgentModelProbe::start() const
     case AgentKind::WorkBuddy:
     case AgentKind::Custom:
         return R"({"type":"control_request","request_id":"models","request":{"subtype":"initialize"}})"
+               "\n";
+    case AgentKind::Pi:
+        return R"({"id":"models","type":"get_available_models"})"
+               "\n"
+               R"({"id":"state","type":"get_state"})"
                "\n";
     default: return {};
     }
@@ -593,6 +656,61 @@ std::string AgentModelProbe::line(std::string_view text)
     }
     auto message = Json::parse(text, nullptr, false);
     if (message.is_discarded() || !message.is_object()) return {};
+    if (kind_ == AgentKind::Pi)
+    {
+        if (string_at(message, "type") != "response") return {};
+        const auto request = string_at(message, "id");
+        if (request != "models" && request != "state") return {};
+        if (!message.value("success", false))
+        {
+            failed_ = true;
+            error_ = string_at(message, "error");
+            return {};
+        }
+        const auto &data = child(message, "data");
+        auto qualified = [](const Json &model) {
+            auto provider = string_at(model, "provider"), id = string_at(model, "id");
+            return provider.empty() || id.empty() ? id : provider + "/" + id;
+        };
+        if (request == "state")
+        {
+            current_model_ = qualified(child(data, "model"));
+            current_effort_ = string_at(data, "thinkingLevel");
+            have_state_ = true;
+        }
+        else
+        {
+            const auto &entries = child(data, "models");
+            for (auto &entry : entries.is_array() ? entries : Json::array())
+            {
+                AgentModel model{qualified(entry), string_at(entry, "name"), string_at(entry, "provider"), false};
+                if (entry.value("reasoning", false))
+                {
+                    // A level mapped to null is unsupported; xhigh and max exist only when mapped.
+                    const auto &map = child(entry, "thinkingLevelMap");
+                    for (auto level : {"off", "minimal", "low", "medium", "high", "xhigh", "max"})
+                    {
+                        const bool listed = map.is_object() && map.contains(level);
+                        const bool extra = std::string_view(level) == "xhigh" || std::string_view(level) == "max";
+                        if (listed ? !map[level].is_null() : !extra) model.efforts.push_back(level);
+                    }
+                }
+                models_.push_back(std::move(model));
+            }
+            have_models_ = true;
+        }
+        if (have_models_ && have_state_)
+        {
+            for (auto &model : models_)
+                if (model.id == current_model_)
+                {
+                    model.is_default = true;
+                    model.default_effort = current_effort_;
+                }
+            finished_ = true;
+        }
+        return {};
+    }
     if (agent_streams_json(kind_))
     {
         if (string_at(message, "type") != "control_response") return {};

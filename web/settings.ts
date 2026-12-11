@@ -34,7 +34,7 @@ const dialogElement=(id:string)=>$<HTMLDialogElement>(id);
 const underlineOffsets:[id:string,title:string,hint:string,key:'underlineOffset'|'pdfUnderlineOffset'][]=[
  ['underline-offset','EPUB 与 Kindle 下划线位置',`下划线与文字之间的距离，默认 ${UNDERLINE_OFFSET} px`,'underlineOffset'],
  ['pdf-underline-offset','PDF 下划线位置',`下划线与字形底部之间的距离，默认 ${PDF_UNDERLINE_OFFSET} px`,'pdfUnderlineOffset']];
-const agents:[AgentId,string][]=[['codex','Codex'],['claude','Claude Code'],['opencode','opencode'],['doubao','豆包'],['workbuddy','WorkBuddy'],['custom','自定义 CLI']];
+const agents:[AgentId,string][]=[['codex','Codex'],['claude','Claude Code'],['opencode','opencode'],['doubao','豆包'],['workbuddy','WorkBuddy'],['pi','pi'],['custom','自定义 CLI']];
 // Mirrors validate_agent_path: an absolute Windows path to an .exe, .cmd or .bat file.
 const agentPathPattern=/^(?:[A-Za-z]:\\|\\\\)[^\0]*\.(?:exe|cmd|bat)$/i;
 // Mirrors validate_agent_model in engine/src/agent.cpp.

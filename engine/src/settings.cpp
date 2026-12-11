@@ -12,9 +12,9 @@ Json default_settings()
     return Json::parse(R"defaults({
   "application": {
     "agent": "auto",
-    "agentModels": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "custom": "" },
-    "agentEfforts": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "custom": "" },
-    "agentPaths": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "custom": "" },
+    "agentModels": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "pi": "", "custom": "" },
+    "agentEfforts": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "pi": "", "custom": "" },
+    "agentPaths": { "claude": "", "codex": "", "opencode": "", "doubao": "", "workbuddy": "", "pi": "", "custom": "" },
     "agentBookSearch": false,
     "agentWebSearch": false,
     "animations": true,
@@ -125,10 +125,10 @@ Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object()
  number(a,p,"underlineOffset",0,12);number(a,p,"pdfUnderlineOffset",0,12);
  if(p.contains("selectionActions")){auto actions=p["selectionActions"];if(!actions.is_object())throw std::runtime_error("选词菜单设置无效");for(auto key:{"highlight","underline","note","copy","search","dictionary","drDict","ask"})boolean(a["selectionActions"],actions,key);}
  // Reading assistance: which local agent CLI answers, and an optional model and reasoning effort per CLI.
- enumeration(a,p,"agent",{"auto","codex","claude","opencode","doubao","workbuddy","custom"});
+ enumeration(a,p,"agent",{"auto","codex","claude","opencode","doubao","workbuddy","pi","custom"});
  // Book search and web access for every question; off by default, a question can still unlock them.
  boolean(a,p,"agentBookSearch");boolean(a,p,"agentWebSearch");
- static constexpr const char* agents[]={"codex","claude","opencode","doubao","workbuddy","custom"};
+ static constexpr const char* agents[]={"codex","claude","opencode","doubao","workbuddy","pi","custom"};
  if(p.contains("agentModels")){auto models=p["agentModels"];if(!models.is_object())throw std::runtime_error("模型设置格式无效");for(auto key:agents){if(!models.contains(key))continue;if(!models[key].is_string())throw std::runtime_error("模型名称格式无效");auto model=models[key].get<std::string>();validate_agent_model(model);a["agentModels"][key]=model;}}
  if(p.contains("agentEfforts")){auto efforts=p["agentEfforts"];if(!efforts.is_object())throw std::runtime_error("思考强度设置格式无效");for(auto key:agents){if(!efforts.contains(key))continue;if(!efforts[key].is_string())throw std::runtime_error("思考强度格式无效");auto effort=efforts[key].get<std::string>();validate_agent_effort(effort);a["agentEfforts"][key]=effort;}}
  // An explicit executable per CLI; empty detects it on PATH. The custom CLI is only found this way.

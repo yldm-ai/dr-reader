@@ -180,7 +180,7 @@ export class AgentChat {
   }
 
   private renderEmpty(): void {
-    this.thread.innerHTML = '<p class="panel-hint">选中正文后点「问 AI」，或直接提问。<br>回答由本机的 Codex、Claude Code、opencode、豆包或 WorkBuddy 生成，可在应用设置中选择。对话保存在这本书的阅读数据中，可在「历史」中找回。<br>问题里写「全书」或 /全书，可让 AI 检索整本书；写「联网」或 /联网，可让 AI 上网查资料。也可在应用设置中常开。</p>';
+    this.thread.innerHTML = '<p class="panel-hint">选中正文后点「问 AI」，或直接提问。<br>回答由本机的 Codex、Claude Code、opencode、豆包、WorkBuddy 或 pi 生成，可在应用设置中选择。对话保存在这本书的阅读数据中，可在「历史」中找回。<br>问题里写「全书」或 /全书，可让 AI 检索整本书；写「联网」或 /联网，可让 AI 上网查资料。也可在应用设置中常开。</p>';
   }
 
   /** Opens a saved conversation of the current book. */

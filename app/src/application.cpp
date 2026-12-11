@@ -727,7 +727,7 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
     // Every CLI the settings list; 自动选择 tries them in this order and skips the custom CLI,
     // which has no name to search for.
     static constexpr AgentKind kinds[] = {AgentKind::Codex, AgentKind::Claude, AgentKind::OpenCode,
-                                          AgentKind::Doubao, AgentKind::WorkBuddy, AgentKind::Custom};
+                                          AgentKind::Doubao, AgentKind::WorkBuddy, AgentKind::Pi, AgentKind::Custom};
     // The user's CLI paths (application.agentPaths) come with each request, as model and effort do.
     auto find = [paths = params.value("paths", Json::object())](AgentKind kind) {
         const auto path = paths.is_object() ? paths.value(agent_id(kind), std::string()) : std::string();
@@ -814,7 +814,7 @@ bool Application::receive_agent(const Json &id, const std::string &method, const
                 {
                     for (auto kind : kinds)
                         if (kind != AgentKind::Custom && (agent = find(kind))) break;
-                    if (!agent) error = "没有找到 Codex、Claude Code、opencode、豆包或 WorkBuddy，请先安装其中一个并登录";
+                    if (!agent) error = "没有找到 Codex、Claude Code、opencode、豆包、WorkBuddy 或 pi，请先安装其中一个并登录";
                 }
                 else if (!(agent = find(*chosen))) error = missing(*chosen);
             }

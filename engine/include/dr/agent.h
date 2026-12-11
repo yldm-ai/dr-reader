@@ -24,6 +24,14 @@
 // it has no --effort or --disable-slash-commands, and its isolation switches are its own
 // CODEBUDDY_* variables). A "custom" CLI is any other tool speaking that same protocol, run from
 // a path the user configures.
+//
+// pi (`pi`, the pi coding agent) has its own JSON event stream: `pi -p --mode json` reads the
+// prompt from stdin and prints session events, text deltas in `message_update` /
+// `assistantMessageEvent.text_delta` (docs/json.md of pi 1.9). It exits 0 even when the model
+// call fails, so success is the last assistant message's `stopReason` at `agent_settled`. Models
+// come from its RPC mode (`--mode rpc`, `get_available_models` and `get_state`, docs/rpc-commands.md).
+// pi has no built-in web tools, and its read tools are not confined to the working directory
+// (they stay read-only); extensions, MCP, skills and context files are switched off.
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -39,10 +47,11 @@ enum class AgentKind
     OpenCode,
     Doubao,
     WorkBuddy,
+    Pi,
     Custom
 };
 std::optional<AgentKind> agent_kind(std::string_view name);
-/** The settings / protocol identifier: "codex", "claude", "opencode", "doubao", "workbuddy" or "custom". */
+/** The settings / protocol identifier: "codex", "claude", "opencode", "doubao", "workbuddy", "pi" or "custom". */
 const char *agent_id(AgentKind kind);
 /** Executable base names looked up on PATH, in order; none for the custom CLI. */
 std::vector<std::string_view> agent_executables(AgentKind kind);
@@ -50,6 +59,8 @@ std::vector<std::string_view> agent_executables(AgentKind kind);
 const char *agent_label(AgentKind kind);
 /** Claude Code and the CLIs that share its print / stream-json protocol. */
 bool agent_streams_json(AgentKind kind);
+/** Whether the CLI can search and read the web (pi has no built-in web tools). */
+bool agent_supports_web(AgentKind kind);
 /**
  * Throws unless `path` is a usable user-configured CLI path: absolute, without NUL, naming an
  * .exe, .cmd or .bat file. Empty means "detect automatically" and is accepted.
@@ -110,7 +121,7 @@ class AgentStream
   public:
     explicit AgentStream(AgentKind kind) : kind_(kind) {}
     /** The servers (Codex, ACP) keep stdin open for requests; stream-json CLIs read the prompt and EOF. */
-    bool interactive() const { return !agent_streams_json(kind_); }
+    bool interactive() const { return !agent_streams_json(kind_) && kind_ != AgentKind::Pi; }
     /**
      * The first stdin input: the prompt itself for Claude Code, the protocol's opening request for
      * the servers, which then ask the question with `model` and `effort` (empty: the CLI's
@@ -142,8 +153,10 @@ class AgentStream
     std::string answer_;
     std::string last_error_;
     std::string last_part_;
-    /** Claude Code: a new assistant message (after a tool call) starts a new paragraph. */
+    /** Claude Code, pi: a new assistant message (after a tool call) starts a new paragraph. */
     bool new_message_ = false;
+    /** pi: how the last assistant message ended ("stop", "length", "toolUse", "error", "aborted"). */
+    std::string stop_reason_;
     std::string prompt_, model_, effort_, cwd_;
     std::string session_; // Codex thread id or ACP session id
     std::string reply_;
@@ -168,7 +181,9 @@ struct AgentModel
  * whose `variants` are its reasoning efforts), 豆包 through `doubao model list --json`. Codex and
  * the stream-json CLIs keep running as servers, so the caller writes `start()`, feeds stdout lines
  * to `line()`, writes back what it returns, and ends the process once `finished()`; opencode and
- * 豆包 just print their list and exit.
+ * 豆包 just print their list and exit. pi answers `get_available_models` and `get_state` in its RPC
+ * mode; models are "provider/id", and a reasoning model's efforts are pi's thinking levels minus
+ * the ones its `thinkingLevelMap` marks unsupported (xhigh and max only when listed).
  */
 class AgentModelProbe
 {
@@ -196,6 +211,9 @@ class AgentModelProbe
     bool finished_ = false;
     bool failed_ = false;
     int pages_ = 0;
+    /** pi: the current model and thinking level from `get_state`, and which replies arrived. */
+    std::string current_model_, current_effort_;
+    bool have_models_ = false, have_state_ = false;
     std::string error_;
     std::string pending_; // opencode: the JSON object being collected for the last id line
     std::vector<AgentModel> models_;

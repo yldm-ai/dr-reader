@@ -458,6 +458,92 @@ void agent_checks()
         rejects([] { dr::patch_settings(dr::default_settings(), {{"application", {{"agentPaths", {{"custom", "agent.exe"}}}}}}); }, "relative path setting");
         rejects([] { dr::patch_settings(dr::default_settings(), {{"application", {{"agentPaths", {{"custom", 3}}}}}}); }, "path setting is a string");
     }
+    // pi: print mode with its JSON event stream; models through its RPC mode. The event lines are
+    // shortened from real `pi -p --mode json` runs of pi 1.9.1.
+    {
+        auto has = [](const std::vector<std::string> &args, const std::string &value) {
+            return std::find(args.begin(), args.end(), value) != args.end();
+        };
+        require(dr::agent_kind("pi") == AgentKind::Pi && std::string(dr::agent_id(AgentKind::Pi)) == "pi" &&
+                    dr::agent_executables(AgentKind::Pi) == std::vector<std::string_view>{"pi"} && !dr::agent_supports_web(AgentKind::Pi) &&
+                    dr::agent_supports_web(AgentKind::Claude),
+                "pi id, executable and missing web tools");
+        auto plain = dr::agent_arguments(AgentKind::Pi, "", "");
+        for (auto isolation : {"-p", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-context-files", "--no-approve", "--no-tools"})
+            require(has(plain, isolation), "pi runs isolated, without tools unless asked");
+        require(!has(plain, "--model") && !has(plain, "--thinking") && !has(plain, "--tools"), "pi keeps its default model and level");
+        auto book = dr::agent_arguments(AgentKind::Pi, "local-llama/qwen4-35b-a3b", "low", {}, {true, true});
+        require(has(book, "read,grep,find,ls") && !has(book, "--no-tools") && has(book, "local-llama/qwen4-35b-a3b") && has(book, "--thinking") &&
+                    has(book, "low") && !has(book, "bash"),
+                "pi book search opens only the read-only tools");
+        for (auto &arg : book) require(arg.find_first_of("&|<>^%!\" ") == arg.npos, "pi arguments are cmd-safe");
+
+        dr::AgentStream stream(AgentKind::Pi);
+        require(!stream.interactive() && stream.start("问题") == "问题", "pi reads the prompt from stdin");
+        stream.line(R"({"type":"session","version":3,"id":"x","cwd":"C:\\tmp"})");
+        stream.line(R"({"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"问题"}]}})");
+        stream.line(R"({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}})");
+        auto thinking = stream.line(R"({"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","contentIndex":0,"delta":"想"}})");
+        auto status = stream.line(R"({"type":"tool_execution_start","toolCallId":"c","toolName":"read","args":{"path":"book.txt"}})");
+        stream.line(R"({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"toolUse"}})");
+        stream.line(R"({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"pending"}})");
+        auto text = texts(stream.line(R"({"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"银杏"}})"));
+        require(thinking.empty() && status.size() == 1 && status[0].type == dr::AgentEvent::Type::Status && text == "银杏" && !stream.finished(),
+                "pi: thinking stays hidden, tool calls are progress, text streams");
+        stream.line(R"({"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"银杏"}],"stopReason":"stop"}})");
+        stream.line(R"({"type":"agent_end","messages":[],"willRetry":false})");
+        require(!stream.finished(), "pi: agent_end alone does not settle the run");
+        stream.line(R"({"type":"agent_settled","aborted":false})");
+        require(stream.succeeded() && stream.answer() == "银杏", "pi answer completes at agent_settled");
+
+        // pi exits 0 when the model call fails: the stop reason decides.
+        dr::AgentStream failed(AgentKind::Pi);
+        failed.start("问题");
+        failed.line(R"({"type":"message_start","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 Invalid bearer token"}})");
+        failed.line(R"({"type":"message_end","message":{"role":"assistant","content":[],"stopReason":"error","errorMessage":"401 Invalid bearer token"}})");
+        auto retry = failed.line(R"({"type":"auto_retry_start","attempt":1,"maxAttempts":3,"delayMs":2000,"errorMessage":"529"})");
+        failed.line(R"({"type":"agent_settled","aborted":false})");
+        require(retry.size() == 1 && retry[0].type == dr::AgentEvent::Type::Status && failed.failed() &&
+                    failed.last_error() == "401 Invalid bearer token",
+                "pi model errors fail the run with pi's message");
+        dr::AgentStream silent(AgentKind::Pi);
+        silent.start("问题");
+        silent.line(R"({"type":"agent_settled","aborted":false})");
+        require(silent.failed() && silent.last_error() == "pi 没有完成回答", "pi without an answer fails");
+
+        // Models: "provider/id", thinking levels from thinkingLevelMap, the current model is the default.
+        dr::AgentModelProbe probe(AgentKind::Pi);
+        auto probe_args = probe.arguments();
+        require(probe.interactive() && has(probe_args, "rpc") && has(probe_args, "--no-tools") && has(probe_args, "--no-extensions"),
+                "pi lists models in RPC mode");
+        auto opening = requests(probe.start());
+        require(opening.size() == 2 && opening[0]["type"] == "get_available_models" && opening[1]["type"] == "get_state", "pi model requests");
+        probe.line(R"({"id":"models","type":"response","command":"get_available_models","success":true,"data":{"models":[)"
+                   R"({"id":"claude-opus-5-5","name":"Claude Opus 5.5","provider":"anthropic","reasoning":true,"thinkingLevelMap":{"minimal":null,"low":"low","medium":"medium","high":"high","xhigh":"xhigh","max":"max","off":null}},)"
+                   R"({"id":"claude-opus-4-6","name":"Claude Opus 4.6","provider":"anthropic","reasoning":true,"thinkingLevelMap":{"max":"max"}},)"
+                   R"({"id":"qwen4-35b-a3b","name":"qwen4","provider":"local-llama","reasoning":true},)"
+                   R"({"id":"gpt-plain","name":"Plain","provider":"openai","reasoning":false}]}})");
+        require(!probe.finished(), "pi waits for get_state too");
+        probe.line(R"({"id":"state","type":"response","command":"get_state","success":true,"data":{"model":{"id":"claude-opus-5-5","provider":"anthropic"},"thinkingLevel":"medium"}})");
+        auto models = probe.models();
+        require(probe.finished() && models.size() == 4 && models[0].id == "anthropic/claude-opus-5-5" && models[0].is_default &&
+                    models[0].default_effort == "medium" &&
+                    models[0].efforts == std::vector<std::string>{"low", "medium", "high", "xhigh", "max"} &&
+                    models[1].efforts == std::vector<std::string>{"off", "minimal", "low", "medium", "high", "max"} &&
+                    models[2].id == "local-llama/qwen4-35b-a3b" && !models[2].is_default &&
+                    models[2].efforts == std::vector<std::string>{"off", "minimal", "low", "medium", "high"} && models[3].efforts.empty(),
+                "pi models and thinking levels");
+        dr::AgentModelProbe refused(AgentKind::Pi);
+        refused.line(R"({"id":"models","type":"response","command":"get_available_models","success":false,"error":"no auth"})");
+        require(refused.failed() && refused.error() == "no auth", "pi model list error");
+
+        auto pi_settings = dr::patch_settings(dr::default_settings(),
+                                              {{"application", {{"agent", "pi"}, {"agentModels", {{"pi", "local-llama/qwen4-35b-a3b"}}}, {"agentEfforts", {{"pi", "low"}}}}}});
+        auto reloaded = dr::parse_settings_toml(dr::format_settings_toml(pi_settings));
+        require(reloaded["application"]["agent"] == "pi" && reloaded["application"]["agentModels"]["pi"] == "local-llama/qwen4-35b-a3b" &&
+                    reloaded["application"]["agentEfforts"]["pi"] == "low" && reloaded["application"]["agentPaths"]["pi"] == "",
+                "pi settings survive the TOML round trip");
+    }
 }
 } // namespace
 int main()

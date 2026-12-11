@@ -29,10 +29,10 @@ try {
   doc.getElementById('open-settings').click();
   doc.getElementById('app-tab-agent').click();
   check(!doc.getElementById('app-section-agent').hidden && doc.getElementById('app-section-appearance').hidden, 'the AI 助读 tab shows only its group');
-  await until(() => doc.querySelectorAll('#app-agent-status li[data-found]').length === 6, 'agent detection listed');
+  await until(() => doc.querySelectorAll('#app-agent-status li[data-found]').length === 7, 'agent detection listed');
   const status = [...doc.querySelectorAll('#app-agent-status li')].map(item => item.dataset.found);
-  check(status.join() === 'true,false,true,true,false,false', `detected agents shown: ${status}`);
-  check(doc.querySelectorAll('#app-agent-status li small')[5].textContent === '未设置路径', 'the custom CLI asks for a path');
+  check(status.join() === 'true,false,true,true,false,false,false', `detected agents shown: ${status}`);
+  check(doc.querySelectorAll('#app-agent-status li small')[6].textContent === '未设置路径', 'the custom CLI asks for a path');
   check(doc.querySelector('#app-agent-status li small').textContent.includes('C:/fake/codex.exe'), 'detected path shown');
   const model = doc.getElementById('app-agent-model');
   const trigger = doc.getElementById('app-agent-model-trigger');
@@ -107,7 +107,7 @@ try {
   const detect = doc.getElementById('app-agent-detect');
   detect.click();
   check(detect.disabled && doc.querySelector('#app-agent-status small').textContent === '正在检测…', 'detection runs again');
-  await until(() => !detect.disabled && doc.querySelectorAll('#app-agent-status li[data-found]').length === 6, 'detection finished');
+  await until(() => !detect.disabled && doc.querySelectorAll('#app-agent-status li[data-found]').length === 7, 'detection finished');
   check(probe.requests.filter(item => item.method === 'agent.detect').length === detections + 1, 'detection asked the host again');
   await until(() => [...model.options].some(option => option.value === 'gpt-6-astra'), 're-detection retries the failed model list');
   check(effort.options[0].text === '默认（低）', `codex default effort named: ${effort.options[0].text}`);
@@ -134,7 +134,7 @@ try {
   type(pathInput, 'C:\\Tools\\agent.exe');
   await until(() => saved().agentPaths?.custom === 'C:\\Tools\\agent.exe', 'custom path saved');
   await until(() => probe.requests.filter(item => item.method === 'agent.detect').length > beforePath &&
-    doc.querySelectorAll('#app-agent-status li')[5]?.dataset.found === 'true', 'detection uses the configured path');
+    doc.querySelectorAll('#app-agent-status li')[6]?.dataset.found === 'true', 'detection uses the configured path');
   check(probe.requests.filter(item => item.method === 'agent.detect').at(-1).params.paths.custom === 'C:\\Tools\\agent.exe', 'paths sent to detection');
   await until(() => modelQueries().at(-1).params.agent === 'custom' && modelQueries().at(-1).params.paths.custom === 'C:\\Tools\\agent.exe',
     'the custom CLI lists models from its path');

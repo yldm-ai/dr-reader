@@ -974,6 +974,20 @@ body[data-animations="false"] .selection-menu {
   font-variant-numeric: tabular-nums;
   color: var(--text);
 }
+/* A PDF's page zoom in place of the font size: the percentage is a button back to fitting the page. */
+.quick-zoom-value {
+  min-width: 44px;
+  height: 28px;
+  padding: 0 4px;
+  border-radius: 6px;
+  text-align: center;
+  font-size: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+  transition: background-color 120ms var(--ease-ui);
+}
+.quick-zoom-value:hover { background: var(--hover); }
+.quick-zoom-value:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: -2px; }
 #add-bookmark .bookmark-on, #add-bookmark.selected .bookmark-off,
 #reader-fullscreen .fullscreen-leave, body[data-fullscreen="true"] #reader-fullscreen .fullscreen-enter { display: none; }
 #add-bookmark.selected .bookmark-on, body[data-fullscreen="true"] #reader-fullscreen .fullscreen-leave { display: block; }
@@ -3612,6 +3626,11 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .pdf-container[data-mode="paged"] { overflow: hidden; }
 .pdf-container .pdfViewer { padding: 16px 0; }
 .pdf-container[data-mode="paged"] .pdfViewer { display: flex; justify-content: center; align-items: center; min-height: 100%; padding: 12px 0; box-sizing: border-box; }
+/* A page zoomed past the view (pdf-view.ts zoomTo) keeps its size and scrolls, its top and left
+   edges in reach. Only then: a fitted page runs a little past the padding, centred as before. */
+.pdf-container[data-mode="paged"][data-zoomed] { overflow: auto; }
+.pdf-container[data-mode="paged"][data-zoomed] .pdfViewer { justify-content: safe center; align-items: safe center; }
+.pdf-container[data-mode="paged"][data-zoomed] .pdfViewer > :is(.page, .spread) { flex-shrink: 0; }
 .pdf-container .pdfViewer .page { margin: 0 auto 16px; box-shadow: var(--shadow); }
 .pdf-container[data-mode="paged"] .pdfViewer .page { margin: 0 auto; }
 .pdf-container .pdfViewer .spread { display: flex; justify-content: center; gap: 0; }
@@ -3631,9 +3650,9 @@ body[data-animations="false"] .reader-footer { transition: none; }
    hand must win over pdf.js's own `.textLayer :is(span, br) { cursor: text }` on the glyph spans. */
 .pdf-container[data-over-tip] .textLayer,
 .pdf-container[data-over-tip] .textLayer :is(span, br) { cursor: pointer; }
-/* PDF pages keep their own type: the font size has nothing to change. */
-.reader-view[data-format="PDF"] .quick-font,
-.reader-view[data-format="PDF"] .quick-divider:has(+ .quick-font) { display: none; }
+/* PDF pages keep their own type: the font size has nothing to change, the zoom takes its place. */
+.reader-view[data-format="PDF"] .quick-font:not(.quick-zoom),
+.reader-view:not([data-format="PDF"]) .quick-zoom { display: none; }
 /* PDF page turns (pdf-view.ts): over the page or spread, laid exactly on it, either the reader's page
    motion runs on a picture of it in the stage's frame (turnStage), or slides, covers and fades move
    pictures of the pages in the stage itself (stripTurn, pdf-strip.ts), with the frame put away.

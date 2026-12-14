@@ -221,6 +221,55 @@ try {
   view.setAnnotations([]);
   check(!document.querySelector('.dr-pdf-mark'), 'removing annotations clears the marks');
 
+  // Page zoom (the toolbar's +/-, Ctrl +/- and Ctrl wheel): pdf.js's 10 % ladder, kept through a
+  // resize and a layout change, and back to fitting the page on request.
+  {
+    view.setLayout({ mode: 'paged', double: false });
+    const container = document.getElementById('pdf-container');
+    const scales = [];
+    view.onScale = (scale, fit) => scales.push([scale, fit]);
+    const fitted = view.scale;
+    check(view.fitted, 'pages start fitted');
+    view.zoomBy(1);
+    check(!view.fitted && view.scale > fitted && view.scale <= Math.ceil(fitted * 11) / 10 + 1e-9, `one step in: ${fitted} -> ${view.scale}`);
+    check(scales.at(-1)?.[0] === view.scale && scales.at(-1)?.[1] === false, `zoom is reported: ${JSON.stringify(scales)}`);
+    view.zoomBy(3);
+    const zoomed = view.scale;
+    await until(() => container.scrollHeight > container.clientHeight + 1, 'a zoomed page outgrows the view');
+    // The wheel scrolls the zoomed page before it turns: down from its top, not up.
+    container.scrollTop = 0;
+    check(view.scrollsWith(new WheelEvent('wheel', { deltaY: 100 })) && !view.scrollsWith(new WheelEvent('wheel', { deltaY: -100 })),
+      'a zoomed page scrolls with the wheel at its top');
+    document.querySelector('.pdf-view').style.width = '800px';
+    await new Promise(resolve => setTimeout(resolve, 100));
+    check(view.scale === zoomed, `a resize keeps the reader's zoom: ${view.scale} vs ${zoomed}`);
+    view.setLayout({ mode: 'scroll', double: false });
+    check(view.scale === zoomed, 'a layout change keeps the zoom');
+    view.setLayout({ mode: 'paged', double: false });
+    // Zooming around a point keeps that point of the page under it (from mid-page: with the page's
+    // top edge in view, pdf.js's location clamps to that edge and drops the padding above it).
+    const page = document.querySelector('.page[data-page-number="2"]');
+    container.scrollTop = 200;
+    // pdf.js reads where the view is from its scroll events.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const view0 = container.getBoundingClientRect();
+    const origin = [view0.left + 200, view0.top + 200];
+    const before = page.getBoundingClientRect(), fx = (origin[0] - before.left) / before.width, fy = (origin[1] - before.top) / before.height;
+    view.zoomByFactor(1.2, origin);
+    const after = page.getBoundingClientRect();
+    check(Math.abs(after.left + fx * after.width - origin[0]) < 3 && Math.abs(after.top + fy * after.height - origin[1]) < 3,
+      `the point under the pointer stays: ${JSON.stringify([before, after])}`);
+    for (let i = 0; i < 60; i++) view.zoomBy(1);
+    check(view.scale === 5, `zoom stops at 500 %: ${view.scale}`);
+    for (let i = 0; i < 80; i++) view.zoomBy(-1);
+    check(view.scale === 0.25, `zoom stops at 25 %: ${view.scale}`);
+    view.resetZoom();
+    const page2 = page.getBoundingClientRect(), box = container.getBoundingClientRect();
+    check(view.fitted && scales.at(-1)?.[1] === true && page2.height <= box.height + 1 && page2.width <= box.width + 1 &&
+      (Math.abs(page2.height - box.height) < 2 || Math.abs(page2.width - box.width) < 2), `back to fitting the page: ${view.scale}`);
+    view.onScale = undefined;
+  }
+
   view.close();
   check(!document.querySelector('.pdfViewer .page'), 'closing removes the pages');
   document.getElementById('result').textContent = 'PASS';

@@ -243,6 +243,9 @@ export class Reader {
     this.quickMenus = new QuickMenus(patch => this.onReadingSetting?.(patch));
     $<HTMLButtonElement>("font-smaller").onclick = () => this.stepFontSize(-1);
     $<HTMLButtonElement>("font-larger").onclick = () => this.stepFontSize(1);
+    $<HTMLButtonElement>("pdf-zoom-out").onclick = () => this.pdf?.zoomBy(-1);
+    $<HTMLButtonElement>("pdf-zoom-in").onclick = () => this.pdf?.zoomBy(1);
+    $<HTMLButtonElement>("pdf-zoom-value").onclick = () => this.pdf?.resetZoom();
     $("reader-search").onclick = () => this.openSearch();
     // The tab header stays put while the column scrolls; the track runs below it. 问书 has its own
     // scroll viewport above the composer, so its track never reaches into the form.
@@ -712,10 +715,14 @@ export class Reader {
         if (!$("selection-menu").hidden) this.hideSelection();
       }, { passive: true });
       view.container.addEventListener("pointerleave", () => { if (this.notePeekId) this.scheduleNotePeekHide(); });
-      // Wheel notches turn pages in the paged layouts, as in the chapter frame.
+      // Wheel notches turn pages in the paged layouts, as in the chapter frame; a page zoomed past
+      // the view scrolls first. Ctrl + wheel zooms around the pointer.
       view.container.addEventListener("wheel", event => {
-        if (this.isPdf() && this.settings?.mode === "paged") void this.wheel(event);
+        if (!this.isPdf()) return;
+        if (event.ctrlKey || event.metaKey) { this.wheelZoom(event); return; }
+        if (this.settings?.mode === "paged" && !view.scrollsWith(event)) void this.wheel(event);
       }, { passive: false });
+      view.onScale = (scale, fit) => { if (this.isPdf()) this.syncPdfZoom(scale, fit); };
       this.pdf = view;
     }
     this.loading = true;
@@ -2032,6 +2039,29 @@ export class Reader {
     }
   }
 
+  /**
+   * Ctrl + wheel on a PDF: a mouse notch is one zoom step; a touchpad pinch (small pixel deltas)
+   * zooms continuously, as pdf.js's viewer tells the two apart (web/app.js, wheel handling).
+   */
+  wheelZoom(event: WheelEvent): void {
+    event.preventDefault();
+    const pdf = this.pdf;
+    if (!pdf?.open || !event.deltaY) return;
+    const origin: [number, number] = [event.clientX, event.clientY];
+    const pixels = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL;
+    if (pixels && Math.abs(event.deltaY) < 50) pdf.zoomByFactor(Math.exp(-event.deltaY / 100), origin, 400);
+    else pdf.zoomBy(event.deltaY < 0 ? 1 : -1, origin);
+  }
+
+  /** The toolbar's zoom group shows the PDF pages' scale. */
+  syncPdfZoom(scale: number, fit: boolean): void {
+    const value = $<HTMLButtonElement>("pdf-zoom-value");
+    value.textContent = `${Math.round(scale * 100)}%`;
+    value.setAttribute("aria-pressed", String(fit));
+    $<HTMLButtonElement>("pdf-zoom-out").disabled = scale <= 0.25 + 1e-6;
+    $<HTMLButtonElement>("pdf-zoom-in").disabled = scale >= 5 - 1e-6;
+  }
+
   wheel(event: WheelEvent): Promise<void> | undefined {
     this.hideSelection();
     if (this.settings?.mode !== "paged" || event.ctrlKey || event.metaKey) return;
@@ -2213,6 +2243,16 @@ export class Reader {
       if (event.shiftKey) this.openSearch(this.selectedQuery());
       else this.openFind();
       return;
+    }
+    // Ctrl +/- zoom a PDF's pages and Ctrl 0 fits them again (the WebView's own zoom is off).
+    if (event.ctrlKey && !event.altKey && this.isPdf() && this.pdf?.open) {
+      const zoom = ["=", "+"].includes(event.key) ? 1 : ["-", "_"].includes(event.key) ? -1 : event.key === "0" ? 0 : null;
+      if (zoom !== null) {
+        event.preventDefault();
+        if (zoom) this.pdf.zoomBy(zoom);
+        else this.pdf.resetZoom();
+        return;
+      }
     }
     if (event.key === "F3" && this.findBar?.isOpen) {
       event.preventDefault();

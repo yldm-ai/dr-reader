@@ -97,12 +97,17 @@ export class PdfView {
   onFindCount?: (current: number, total: number, pending: boolean) => void;
   /** Where the pages a strip turn moves started (see stripTurn). */
   private stripBox: Box | null = null;
+  /** The scale the reader zoomed to, or null while the pages fit the view (scaleValue). */
+  private zoom: number | null = null;
+  /** The pages' scale changed: by zooming, or by fitting a resized view. */
+  onScale?: (scale: number, fit: boolean) => void;
 
   constructor(container: HTMLDivElement) {
     this.container = container;
-    // A string scale ("page-fit", "auto") is resolved once; follow window and sidebar changes.
+    // A string scale ("page-fit", "auto") is resolved once; follow window and sidebar changes. A
+    // zoom the reader chose stays as it is.
     this.resize = new ResizeObserver(() => {
-      if (this.viewer?.pagesCount) this.viewer.currentScaleValue = this.scaleValue();
+      if (this.viewer?.pagesCount && this.zoom === null) this.viewer.currentScaleValue = this.scaleValue();
     });
     this.resize.observe(container);
     container.addEventListener('scroll', () => this.schedulePosition(), { passive: true });
@@ -154,6 +159,7 @@ export class PdfView {
     this.bus = bus;
     this.find = find;
     bus.on('pagechanging', () => { this.schedulePosition(); this.scheduleShownMarks(); });
+    bus.on('scalechanging', ({ scale }: { scale: number }) => this.onScale?.(scale, this.zoom === null));
     // Marks follow the text layer: drawn when it is built, and again when a re-render (zoom,
     // layout) has cleared the page's other layers.
     const repaint = ({ pageNumber }: { pageNumber: number }) => this.repaint(pageNumber - 1);
@@ -192,6 +198,8 @@ export class PdfView {
     this.bus = null;
     void this.pdf?.loadingTask.destroy();
     this.pdf = null;
+    this.zoom = null;
+    this.container.toggleAttribute('data-zoomed', false);
     this.resetLanguage();
     this.texts.clear();
     this.marks.clear();
@@ -297,12 +305,83 @@ export class PdfView {
     viewer.scrollMode = this.layout.mode === 'paged' ? ScrollMode.PAGE : ScrollMode.VERTICAL;
     // Two pages side by side start with page 1 on the left, as the reader's EPUB spreads do.
     viewer.spreadMode = this.layout.mode === 'paged' && this.layout.double ? SpreadMode.ODD : SpreadMode.NONE;
-    viewer.currentScaleValue = this.scaleValue();
+    if (this.zoom === null) viewer.currentScaleValue = this.scaleValue();
+    else viewer.currentScale = this.zoom;
     this.container.dataset.mode = this.layout.mode;
   }
 
   /** Whole pages when turning; scrolling fits the width, up to pdf.js's comfortable 125 %. */
   private scaleValue(): string { return this.layout.mode === 'paged' ? 'page-fit' : 'auto'; }
+
+  static readonly MIN_ZOOM = 0.25;
+  static readonly MAX_ZOOM = 5;
+
+  /** The pages' scale now (1 = the PDF's own size, at 96 dpi). */
+  get scale(): number { return this.viewer?.pagesCount ? this.viewer.currentScale : 1; }
+  /** The pages fit the view, as the layout chooses (no zoom of the reader's own). */
+  get fitted(): boolean { return this.zoom === null; }
+
+  /**
+   * Zooms in (steps > 0) or out by pdf.js's own ladder: 10 % a step, rounded to tenths, as its
+   * toolbar and Ctrl +/- do (PDFViewer.updateScale). `origin` (client coordinates) stays put.
+   */
+  zoomBy(steps: number, origin?: [number, number], drawingDelay?: number): void {
+    if (!this.viewer?.pagesCount || !steps) return;
+    let scale = this.viewer.currentScale;
+    for (let i = 0; i < Math.abs(steps); i++)
+      scale = steps > 0 ? Math.ceil(+(scale * 1.1).toFixed(2) * 10) / 10 : Math.floor(+(scale / 1.1).toFixed(2) * 10) / 10;
+    this.zoomTo(scale, origin, drawingDelay);
+  }
+
+  /** Zooms by a continuous factor (a touchpad pinch), keeping `origin` put. */
+  zoomByFactor(factor: number, origin?: [number, number], drawingDelay?: number): void {
+    if (this.viewer?.pagesCount) this.zoomTo(this.viewer.currentScale * factor, origin, drawingDelay);
+  }
+
+  private zoomTo(target: number, origin?: [number, number], drawingDelay?: number): void {
+    const viewer = this.viewer!;
+    const before = viewer.currentScale;
+    const scale = Math.round(Math.max(PdfView.MIN_ZOOM, Math.min(PdfView.MAX_ZOOM, target)) * 100) / 100;
+    if (Math.abs(scale - before) < .005) return;
+    this.zoom = scale;
+    this.container.toggleAttribute('data-zoomed', true);
+    // pdf.js takes the origin in its container's offset coordinates (PDFViewer.containerTopLeft is
+    // offsetTop / offsetLeft, as its full-window viewer has them), not the client's.
+    const box = this.container.getBoundingClientRect();
+    const at = origin && [origin[0] - box.left + this.container.offsetLeft, origin[1] - box.top + this.container.offsetTop];
+    viewer.updateScale({ scaleFactor: scale / before, origin: at, drawingDelay });
+    this.zoom = viewer.currentScale;
+  }
+
+  /**
+   * Zoomed past the view: the page or spread on show is larger than it (and scrolls). Fitted pages
+   * never count: the viewer's padding runs a little past a page-fit page in the hidden overflow.
+   */
+  private overflows(): boolean {
+    const c = this.container;
+    return this.zoom !== null && (c.scrollHeight > c.clientHeight + 1 || c.scrollWidth > c.clientWidth + 1);
+  }
+
+  /**
+   * A zoomed page that turns with the wheel scrolls first: true while the view can still move
+   * that way, so the wheel scrolls it instead of turning to the next page.
+   */
+  scrollsWith(event: WheelEvent): boolean {
+    if (this.layout.mode !== 'paged' || !this.overflows()) return false;
+    const c = this.container;
+    const vertical = Math.abs(event.deltaY) >= Math.abs(event.deltaX) && !event.shiftKey;
+    const delta = vertical ? event.deltaY : event.deltaX || event.deltaY;
+    if (vertical) return delta < 0 ? c.scrollTop > 0 : c.scrollTop + c.clientHeight < c.scrollHeight - 1;
+    return delta < 0 ? c.scrollLeft > 0 : c.scrollLeft + c.clientWidth < c.scrollWidth - 1;
+  }
+
+  /** Back to fitting the pages to the view. */
+  resetZoom(): void {
+    if (this.zoom === null || !this.viewer?.pagesCount) return;
+    this.zoom = null;
+    this.container.toggleAttribute('data-zoomed', false);
+    this.viewer.currentScaleValue = this.scaleValue();
+  }
 
   goto(page: number, ratio = 0): void {
     const viewer = this.viewer;
@@ -356,7 +435,7 @@ export class PdfView {
    */
   private turnFrom(direction: number): { views: PageView[]; box: Box; sheetWidth: number } | null {
     const viewer = this.viewer;
-    if (!viewer?.pagesCount || this.layout.mode !== 'paged') return null;
+    if (!viewer?.pagesCount || this.layout.mode !== 'paged' || this.overflows()) return null;
     const views = this.shownViews();
     if (!views.length || views.some(view => view.renderingState !== RENDERED)) return null;
     const ids = views.map(view => view.id);

@@ -4,6 +4,8 @@ import type { Annotation, Book, Bootstrap, Settings, Shelf } from '../web/types.
 /** Bootstrap data plus the switches a test uses to steer the mock host. */
 export interface Fixture extends Bootstrap {
   annotations?: Annotation[];
+  /** Every page sheet the reader saved (book.pdfSheet), in order. */
+  sheetSaves?: NonNullable<Book['pdfSheet']>[];
   shelves?: Shelf[];
   exportError?: string;
   exportResult?: unknown;
@@ -108,6 +110,13 @@ export function installNativeMock(data: Fixture = bootstrapFixture()) {
       const book = data.books[0];
       book.bookmarks = [...book.bookmarks, structuredClone(params.mark as Book['bookmarks'][number])];
       result = structuredClone(book);
+    }
+    if (method === 'book.pdfSheet') {
+      // As Library::save_pdf_sheet keeps it: the switch, a size in points or null, a #rrggbb fill.
+      const sheet = params.sheet as Book['pdfSheet'] & object;
+      data.books[0].pdfSheet = { enabled: sheet.enabled, size: sheet.size ?? null, color: (sheet.color ?? '#ffffff').toLowerCase() };
+      (data.sheetSaves ??= []).push(structuredClone(data.books[0].pdfSheet));
+      result = structuredClone(data.books[0]);
     }
     if (method === 'position') {
       data.books[0].position = params.position;

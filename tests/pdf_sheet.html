@@ -1,0 +1,112 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>PDF page sheet setting</title>
+<pre id="result">RUNNING</pre>
+<script type="module">
+// The built app (dist) on the native mock, reading pages of a scanned book's uneven sizes
+// (tests/pdf-fixture.ts SCANNED_SIZES, served as books.dr-reader.local/pdf-scanned/book.pdf).
+// 阅读设置 → 本书页面尺寸: on by default with the largest page; every size of the book is listed,
+// with a custom one; the fill colour and the switch are the book's own, saved with it (book.pdfSheet)
+// and applied at once, on the page being read.
+import { bootstrapFixture } from './frontend-fixtures.ts';
+const output = document.getElementById('result');
+const check = (value, message) => { if (!value) throw Error(message); };
+const until = async (predicate, message) => {
+  for (let i = 0; i < 500; i++) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  throw Error(`timed out: ${typeof message === 'function' ? message() : message}`);
+};
+try {
+  const fixture = bootstrapFixture();
+  const pages = Array.from({ length: 10 }, (_, i) => ({ href: `page-${i + 1}`, title: `第 ${i + 1} 页` }));
+  fixture.books = [{ id: 'pdf-scanned', title: '散页集', author: '', addedAt: 1, lastRead: 1, progress: .3,
+    format: 'PDF', file: 'book.pdf', pdfIndexed: true, chapters: pages, bookmarks: [], toc: [], position: { chapter: 1, ratio: 0 } }];
+  fixture.settings.application.animations = false;
+  const html = await (await fetch('../dist/index.html')).text();
+  const frame = document.createElement('iframe');
+  frame.style.cssText = 'width:1200px;height:900px;border:0';
+  const mock = `<script type="module">import { installNativeMock } from '/tests/frontend-fixtures.ts';window.nativeProbe=installNativeMock(${JSON.stringify(fixture)});<\/script>`;
+  frame.srcdoc = html.replace('<head>', `<head><base href="${location.origin}/dist/">${mock}`);
+  document.body.append(frame);
+  await until(() => frame.contentDocument?.querySelector('.book-card[data-book-id="pdf-scanned"]'), 'library');
+  const doc = frame.contentDocument, win = frame.contentWindow;
+  const probe = () => win.nativeProbe.data;
+  const page = () => doc.querySelector('#pdf-view .pdfViewer .page');
+  const drawn = () => page()?.querySelector('.canvasWrapper canvas') && page().dataset.pageNumber === '2';
+  const ratio = () => { const rect = page().getBoundingClientRect(); return rect.width / rect.height; };
+  const readerAt = () => doc.getElementById('reader-location').textContent;
+  doc.querySelector('.book-card[data-book-id="pdf-scanned"]').click();
+  await until(drawn, 'page 2 drawn');
+  // Page 2 is 595 × 883; on the default sheet (the largest page, 595 × 897) it is filled out.
+  check(Math.abs(ratio() - 595 / 897) < .005, `the page is on the largest page's sheet: ${ratio()}`);
+  check(win.getComputedStyle(page().querySelector('.canvasWrapper')).clipPath.startsWith('inset'), 'its drawing is cut to its own box');
+
+  doc.getElementById('reader-settings').click();
+  await until(() => doc.getElementById('reading-settings')?.open, 'reading settings');
+  const section = doc.getElementById('pdf-sheet-settings');
+  check(section && !section.hidden, 'a PDF shows its page size settings');
+  const enabled = doc.getElementById('pdf-sheet-enabled'), select = doc.getElementById('pdf-sheet-size');
+  check(enabled.checked, 'the sheet is on by default');
+  const labels = [...select.options].map(option => option.text);
+  check(labels.length === 4 && labels[0] === '210 × 316 mm · 4 页（最大）' && labels[1] === '210 × 312 mm · 5 页' &&
+    labels[2] === '216 × 279 mm · 1 页' && labels[3] === '自定义…', `every page size, largest first, then a custom one: ${labels}`);
+  check(select.value === '0' && doc.getElementById('pdf-sheet-size-trigger').textContent.includes('（最大）'), 'the largest is chosen');
+  check(doc.querySelector('[data-sheet-color="#ffffff"]').getAttribute('aria-checked') === 'true', 'filled out in white by default');
+  check(doc.getElementById('pdf-sheet-custom').hidden, 'no custom fields until 自定义 is chosen');
+
+  /** Picks an entry of the size list as the select control does, and waits for the pages again. */
+  const choose = async value => {
+    const saves = probe().sheetSaves?.length ?? 0;
+    select.value = value;
+    select.dispatchEvent(new win.Event('change', { bubbles: true }));
+    if (value !== 'custom') await until(() => (probe().sheetSaves?.length ?? 0) > saves, `saved ${value}`);
+  };
+  const reopened = async (test, message) => {
+    await until(() => drawn() && test(), message);
+    check(readerAt().startsWith('第 2'), `still on page 2: ${readerAt()}`);
+  };
+
+  // A listed size: saved with the book, the pages laid on it where they were.
+  await choose('1');
+  check(JSON.stringify(probe().sheetSaves.at(-1)) === JSON.stringify({ enabled: true, size: { width: 595, height: 883 }, color: '#ffffff' }),
+    `the chosen size is saved: ${JSON.stringify(probe().sheetSaves.at(-1))}`);
+  await reopened(() => Math.abs(ratio() - 595 / 883) < .005 && !win.getComputedStyle(page().querySelector('.canvasWrapper')).clipPath.startsWith('inset'),
+    'page 2 fills a sheet of its own size');
+
+  // A fill colour.
+  doc.querySelector('[data-sheet-color="#000000"]').click();
+  await until(() => probe().sheetSaves.at(-1).color === '#000000', 'black saved');
+  await choose('0');
+  check(probe().sheetSaves.at(-1).size === null, 'choosing the largest again keeps "the largest", not a fixed size');
+  await reopened(() => win.getComputedStyle(page()).backgroundColor === 'rgb(0, 0, 0)' && Math.abs(ratio() - 595 / 897) < .005,
+    'filled out in black on the largest sheet');
+
+  // A custom size, in millimetres (A5).
+  await choose('custom');
+  await until(() => !doc.getElementById('pdf-sheet-custom').hidden, 'custom fields');
+  const width = doc.getElementById('pdf-sheet-width'), height = doc.getElementById('pdf-sheet-height');
+  check(width.value === '210' && height.value === '316', `the fields start at the sheet in use: ${width.value} × ${height.value}`);
+  width.value = '148';
+  width.dispatchEvent(new win.Event('change', { bubbles: true }));
+  height.value = '210';
+  height.dispatchEvent(new win.Event('change', { bubbles: true }));
+  await until(() => Math.abs((probe().sheetSaves.at(-1).size?.height ?? 0) - 595.28) < .01, 'A5 saved');
+  check(Math.abs(probe().sheetSaves.at(-1).size.width - 419.53) < .01, `A5 in points: ${JSON.stringify(probe().sheetSaves.at(-1))}`);
+  await reopened(() => Math.abs(ratio() - 148 / 210) < .005, 'page 2 on an A5 sheet');
+  check(!doc.getElementById('pdf-sheet-custom').hidden && select.value === 'custom', 'a custom size stays shown as custom');
+
+  // Off: pages keep their own sizes; the size and colour controls rest.
+  enabled.click();
+  await until(() => probe().sheetSaves.at(-1).enabled === false, 'off saved');
+  await reopened(() => Math.abs(ratio() - 595 / 883) < .005 && win.getComputedStyle(page()).backgroundColor !== 'rgb(0, 0, 0)',
+    'page 2 at its own size');
+  check(doc.getElementById('pdf-sheet-size-trigger').disabled && doc.querySelector('[data-sheet-color="#ffffff"]').disabled,
+    'size and colour wait until the sheet is on again');
+  check(probe().books[0].position?.chapter !== undefined, 'the reading position is kept with the book');
+  document.documentElement.dataset.result = 'pass'; output.textContent = 'PASS pdf page sheet';
+} catch (error) {
+  document.documentElement.dataset.result = 'fail'; output.textContent = String(error?.stack || error);
+}
+</script>

@@ -11,6 +11,7 @@ import type { NoteMark, PointerLike } from "./annotations.ts";
 import { WheelPaging } from "./wheel-paging.ts";
 import { ReaderMotion } from "./motion.ts";
 import { PdfStrip } from "./pdf-strip.ts";
+import { PdfSheetSettings } from "./pdf-sheet-settings.ts";
 import { fontStack } from "./fonts.ts";
 import { readingPalette } from "./reading-palette.ts";
 import { backgroundImage } from "./reading-backgrounds.ts";
@@ -37,7 +38,7 @@ import type { ReadingSettings } from "./settings-state.ts";
 // pdf.js is loaded with the first PDF book (openPdf), not with the reader.
 import type { PdfView } from "./pdf-view.ts";
 import type { PageAnchor } from "./pdf-marks.ts";
-import type { Annotation, AnnotationStyle, ApplicationSettings, Book, Dictionary, Settings, TextAnchor } from "./types.ts";
+import type { Annotation, AnnotationStyle, ApplicationSettings, Book, Dictionary, PdfSheet, Settings, TextAnchor } from "./types.ts";
 
 type Timer = ReturnType<typeof setTimeout>;
 type Corner = "top" | "bottom";
@@ -162,6 +163,8 @@ export class Reader {
   pdfMotion = new ReaderMotion();
   /** PDF slides, covers and fades (pdf-view.ts stripTurn). */
   pdfStrip = new PdfStrip();
+  /** 阅读设置 → 本书页面尺寸, for the open PDF (pdf-sheet-settings.ts). */
+  sheetSettings = new PdfSheetSettings();
   /** What page turns of the book open now run on, as far as wheel turns pace themselves by it. */
   get turnMotion(): Pick<ReaderMotion, "setSpeed" | "finished"> {
     if (!this.isPdf()) return this.motion;
@@ -241,6 +244,7 @@ export class Reader {
 
     $("page-surface").addEventListener("wheel", (event) => this.wheel(event), { passive: false });
     this.quickMenus = new QuickMenus(patch => this.onReadingSetting?.(patch));
+    this.sheetSettings.onChange = sheet => void this.savePdfSheet(sheet);
     $<HTMLButtonElement>("font-smaller").onclick = () => this.stepFontSize(-1);
     $<HTMLButtonElement>("font-larger").onclick = () => this.stepFontSize(1);
     $<HTMLButtonElement>("pdf-zoom-out").onclick = () => this.pdf?.zoomBy(-1);
@@ -653,6 +657,8 @@ export class Reader {
     $("pdf-view").hidden = !pdf;
     if (!pdf) this.loadBookStats(book);
     else this.bookStats = null;
+    // 本书页面尺寸 is a PDF's own setting (filled in once its pages are read, openPdf).
+    if (!pdf) this.sheetSettings?.hide();
     this.apply(settings);
     // The library always shows the title bar; a book opened with the toolbar still collapsed
     // takes it away again, exactly as the collapse button would.
@@ -737,9 +743,35 @@ export class Reader {
     }
     if (this.book !== book) return;
     this.pdf.setAnnotations(this.annotations);
+    this.sheetSettings?.show(this.pdf.sizes, book.pdfSheet);
     this.chapter = Math.min(page, Math.max(0, book.chapters.length - 1));
     this.ratio = ratio;
     this.report();
+  }
+
+  /**
+   * Saves the open PDF's page sheet with the book (Library::save_pdf_sheet) and lays its pages out
+   * again on it, at the same page. Position, notes and shelves are the book's and stay as they are.
+   */
+  async savePdfSheet(sheet: PdfSheet): Promise<void> {
+    const book = this.book;
+    if (!book || !this.isPdf() || !this.pdf?.open) return;
+    try {
+      const saved = await call<Book>("book.pdfSheet", { id: book.id, sheet });
+      book.pdfSheet = saved.pdfSheet ?? sheet;
+    } catch (error) {
+      toast(errorMessage(error), "error");
+      return;
+    }
+    if (this.book !== book || !this.pdf?.open) return;
+    const { page, ratio } = this.pdf.position();
+    this.hideSelection();
+    this.hideNotePeek();
+    try {
+      await this.openPdf(book, page, ratio);
+    } catch (error) {
+      toast(errorMessage(error), "error");
+    }
   }
 
   /** The footer and toolbar state for a PDF page, then a debounced save as for chapters. */

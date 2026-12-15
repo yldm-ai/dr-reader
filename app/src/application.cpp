@@ -648,6 +648,8 @@ void Application::receive(const Json &request, std::vector<fs::path> dropped)
                 }
                 else if (method == "pdf.index")
                     result = library_.save_pdf_index(params.at("id"), params);
+                else if (method == "book.pdfSheet")
+                    result = library_.save_pdf_sheet(params.at("id"), params.at("sheet"));
                 else if (method == "notes.export")
                 {
                     const auto book_id = params.at("id").get<std::string>();

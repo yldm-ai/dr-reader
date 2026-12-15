@@ -1555,6 +1555,19 @@ int main()
             book = library.save_pdf_index(id, {{"pages", 3}, {"scanned", true}});
             require(book["position"]["chapter"] == 1 && book["toc"].size() == 3 && book["warnings"].size() == 1,
                     "indexing again keeps the reading position; without an outline every page is listed");
+            // The per-book page sheet: validated, normalised and kept with the book, beside its position.
+            require(!book.contains("pdfSheet"), "a PDF has no sheet setting until one is chosen (the reader's default applies)");
+            book = library.save_pdf_sheet(id, {{"enabled", true}, {"size", {{"width", 595}, {"height", 897.004}}}, {"color", "#FFF8E7"}});
+            require(book["pdfSheet"]["size"]["width"] == 595 && book["pdfSheet"]["size"]["height"] == 897 &&
+                        book["pdfSheet"]["color"] == "#fff8e7" && book["pdfSheet"]["enabled"] == true,
+                    "a chosen sheet size and fill colour are saved");
+            book = library.save_pdf_sheet(id, {{"enabled", false}, {"size", nullptr}});
+            require(library.get(id)["pdfSheet"] == dr::Json({{"enabled", false}, {"size", nullptr}, {"color", "#ffffff"}}) &&
+                        library.get(id)["position"]["chapter"] == 1 && library.annotations(id).size() == 3,
+                    "turning the sheet off keeps the largest-page default and white, and leaves position and notes alone");
+            rejects([&] { library.save_pdf_sheet(id, {{"enabled", "yes"}}); }, "the switch is a boolean");
+            rejects([&] { library.save_pdf_sheet(id, {{"enabled", true}, {"size", {{"width", 10}, {"height", 800}}}}); }, "sheet sizes are bounded");
+            rejects([&] { library.save_pdf_sheet(id, {{"enabled", true}, {"color", "red"}}); }, "the fill is a #rrggbb colour");
             std::string extension;
             rejects([&] { dr::decode_image_data_url("data:image/gif;base64,AAAA", extension, 1024); }, "only JPEG, PNG and WebP covers");
             rejects([&] { dr::decode_image_data_url("data:image/png;base64,A=AA", extension, 1024); }, "padding only at the end");

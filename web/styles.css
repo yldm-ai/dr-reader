@@ -1864,6 +1864,29 @@ body[data-animations="false"] .settings-dialog::backdrop { transition: none; }
   flex-wrap: nowrap;
   gap: 16px;
 }
+/* 本书页面尺寸 (pdf-sheet-settings.ts): a width × height pair in the panel's inline number style,
+   and fill colours as small round swatches, the picked one ringed in the accent. */
+.pdf-sheet-dimensions { display: flex; align-items: center; gap: 4px; }
+/* A size with its page count and 「最大」 is longer than the panel's other choices. */
+#pdf-sheet-settings .select-row .select-control { width: 68%; }
+.pdf-sheet-dimensions .range-number { width: 60px !important; }
+.pdf-sheet-times { color: var(--muted); font-size: var(--text-secondary); }
+.pdf-sheet-colors { display: flex; align-items: center; gap: 8px; }
+.pdf-sheet-swatch {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  cursor: pointer;
+}
+.pdf-sheet-swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--surface), 0 0 0 3.5px var(--accent); }
+.pdf-sheet-swatch:focus-visible { outline: 2px solid var(--focus-outline); outline-offset: 2px; }
+.pdf-sheet-swatch:disabled { opacity: .45; cursor: default; }
+/* The picker swatch shows a colour wheel until a colour of its own is chosen. */
+.pdf-sheet-pick { background-image: conic-gradient(#e06666, #f6b26b, #ffd966, #93c47d, #6fa8dc, #8e7cc3, #e06666); }
+.pdf-sheet-pick[aria-checked="true"] { background-image: none; }
 .checkbox-row > span {
   color: var(--text);
   font-size: var(--text-body);
@@ -3626,12 +3649,18 @@ body[data-animations="false"] .reader-footer { transition: none; }
 .pdf-container[data-mode="paged"] { overflow: hidden; }
 .pdf-container .pdfViewer { padding: 16px 0; }
 .pdf-container[data-mode="paged"] .pdfViewer { display: flex; justify-content: center; align-items: center; min-height: 100%; padding: 12px 0; box-sizing: border-box; }
+/* Fitted pages fill the view (pdf-view.ts fitScale) and are centred in it: padding would run them
+   past it, and pdf.js would scroll each one up to the top instead. */
+.pdf-container[data-mode="paged"]:not([data-zoomed]) .pdfViewer { padding: 0; }
 /* A page zoomed past the view (pdf-view.ts zoomTo) keeps its size and scrolls, its top and left
    edges in reach. Only then: a fitted page runs a little past the padding, centred as before. */
 .pdf-container[data-mode="paged"][data-zoomed] { overflow: auto; }
 .pdf-container[data-mode="paged"][data-zoomed] .pdfViewer { justify-content: safe center; align-items: safe center; }
 .pdf-container[data-mode="paged"][data-zoomed] .pdfViewer > :is(.page, .spread) { flex-shrink: 0; }
 .pdf-container .pdfViewer .page { margin: 0 auto 16px; box-shadow: var(--shadow); }
+/* A page on its book's sheet (pdf-sheet.ts, pdf-view.ts dressSheet): the drawing is cut to the
+   page's own box; the page element's background (set with it) fills the sheet around it. */
+.pdf-container .pdfViewer .page > .canvasWrapper { clip-path: var(--dr-sheet-clip, none); }
 .pdf-container[data-mode="paged"] .pdfViewer .page { margin: 0 auto; }
 .pdf-container .pdfViewer .spread { display: flex; justify-content: center; gap: 0; }
 .pdf-container[data-mode="paged"] .pdfViewer .spread .page { margin: 0; }

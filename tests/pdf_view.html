@@ -266,8 +266,167 @@ try {
     view.resetZoom();
     const page2 = page.getBoundingClientRect(), box = container.getBoundingClientRect();
     check(view.fitted && scales.at(-1)?.[1] === true && page2.height <= box.height + 1 && page2.width <= box.width + 1 &&
-      (Math.abs(page2.height - box.height) < 2 || Math.abs(page2.width - box.width) < 2), `back to fitting the page: ${view.scale}`);
+      // Within pdf.js's rounding unit (2px at 150 %).
+      (Math.abs(page2.height - box.height) < 2.5 || Math.abs(page2.width - box.width) < 2.5), `back to fitting the page: ${view.scale} ${JSON.stringify([page2, box])}`);
     view.onScale = undefined;
+  }
+
+  // A scanned book whose pages came out 883 and 897 points high, with one letter-size page
+  // (SCANNED_SIZES). Turning pages, each is whole and centred in the view. On the book's page sheet
+  // (pdf-sheet.ts, on by default) every page is the same size; with it off, pages keep their sizes,
+  // the tallest common one filling the view, and a turn's stage covers both the page it leaves and
+  // the one it lands on, so no strip of a taller page shows only while it turns.
+  const scanned = { ...book, id: 'pdf-scanned' };
+  const container = document.getElementById('pdf-container');
+  const area = () => {
+    const rect = container.getBoundingClientRect(), top = rect.top + container.clientTop, left = rect.left + container.clientLeft;
+    return { top, left, bottom: top + container.clientHeight, right: left + container.clientWidth };
+  };
+  const shown = () => container.querySelector('.pdfViewer .page').getBoundingClientRect();
+  const shownPage = () => container.querySelector('.pdfViewer .page');
+  /** Opens the scanned book with a sheet setting and turns through it; the shown pages' boxes. */
+  const walk = async pdfSheet => {
+    await view.load({ ...scanned, pdfSheet }, { mode: 'paged', double: false }, 0, 0);
+    const rects = [];
+    // Page by page, as a reader turns them: a jump (goto) made pdf.js fit the page it showed, a turn
+    // kept the scale of the page before.
+    view.goto(0);
+    for (let page = 0; page < 10; page++) {
+      if (page) check(view.turn(1), `turn to page ${page + 1}`);
+      // Measured once drawn: until pdf.js has read a page, its view has the first page's size.
+      await until(() => view.position().page === page && container.querySelector(`.pdfViewer .page[data-page-number="${page + 1}"] .canvasWrapper canvas`), `scanned page ${page + 1}`);
+      const rect = shown(), view0 = area();
+      check(rect.top >= view0.top - .5 && rect.bottom <= view0.bottom + .5, `page ${page + 1} is whole in the view: ${rect.top}-${rect.bottom} in ${view0.top}-${view0.bottom}`);
+      check(Math.abs((rect.top - view0.top) - (view0.bottom - rect.bottom)) < 1.5, `page ${page + 1} is centred: ${rect.top}-${rect.bottom} in ${view0.top}-${view0.bottom}`);
+      rects.push(rect);
+    }
+    check(container.scrollTop === 0, `fitted pages are not scrolled: ${container.scrollTop}`);
+    return rects;
+  };
+  /** A computed `inset()`'s four sides (top, right, bottom, left), as CSS expands one to four values. */
+  const insets = clip => {
+    const v = clip.match(/-?[\d.]+%/g)?.map(parseFloat) ?? [];
+    return [v[0], v[1] ?? v[0], v[2] ?? v[0], v[3] ?? v[1] ?? v[0]];
+  };
+  /** The live page's first text-layer line, relative to the page box, in points of the sheet. */
+  const firstLine = () => {
+    const page = shownPage(), box = page.getBoundingClientRect();
+    const span = [...page.querySelectorAll('.textLayer span')].find(item => item.textContent.includes('scan'));
+    const rect = span.getBoundingClientRect();
+    return { top: rect.top - box.top, left: rect.left - box.left, scale: box.height };
+  };
+  {
+    // The default: on, the largest page (by area: 595 × 897) for every page, white around.
+    const rects = await walk(undefined);
+    check(JSON.stringify(view.sizes.map(size => [size.width, size.height, size.pages])) === '[[595,897,4],[595,883,5],[612,792,1]]',
+      `every page size, largest first: ${JSON.stringify(view.sizes)}`);
+    check(view.sheet?.width === 595 && view.sheet.height === 897, `the default sheet is the largest page: ${JSON.stringify(view.sheet)}`);
+    check(rects.every(rect => Math.abs(rect.width - rects[0].width) < .5 && Math.abs(rect.height - rects[0].height) < .5) &&
+      Math.abs(rects[0].height - container.clientHeight) < 2.5, `every page is the sheet's size, filling the view: ${rects.map(rect => `${Math.round(rect.width)}x${Math.round(rect.height)}`)}`);
+    // Page 9 (883 high): filled out above and below; page 7 (612 wide, 792 high): filled out above
+    // and below and cut at the sides. The drawing is cut to the page's own box.
+    view.goto(8);
+    await until(() => view.position().page === 8 && shownPage()?.querySelector('.canvasWrapper canvas'), 'page 9 drawn');
+    const wrapper = shownPage().querySelector('.canvasWrapper');
+    const inset = getComputedStyle(wrapper).clipPath;
+    const [top, right, bottom, left] = insets(inset);
+    check(/^inset\(/.test(inset) && Math.abs(top - 7 / 897 * 100) < .05 && Math.abs(bottom - top) < .05 && !right && !left,
+      `a shorter page is cut to its own box, centred on the sheet: ${inset}`);
+    check(getComputedStyle(shownPage()).backgroundColor === 'rgb(255, 255, 255)', `filled out in white: ${getComputedStyle(shownPage()).backgroundColor}`);
+    const onSheet = firstLine();
+    view.goto(6);
+    await until(() => view.position().page === 6 && shownPage()?.querySelector('.canvasWrapper canvas'), 'page 7 drawn');
+    const letter = getComputedStyle(shownPage().querySelector('.canvasWrapper')).clipPath;
+    const [lt, lr, lb, ll] = insets(letter);
+    check(Math.abs(lt - 105 / 2 / 897 * 100) < .05 && Math.abs(lb - lt) < .05 && !lr && !ll,
+      `a wider page is cut at its sides by the sheet and filled out above and below: ${letter}`);
+    // A turn pictures the page as shown: on its sheet, the drawing cut to the page's box, the fill
+    // around it; and as every page is the sheet's size, the stage is just the page.
+    view.goto(8);
+    await until(() => view.position().page === 8 && shownPage()?.querySelector('.canvasWrapper canvas'), 'page 9 again');
+    let turning = null;
+    await until(async () => (turning = await view.turnStage(1)), 'a stage on the sheet');
+    const picture = turning.element.querySelector('iframe').contentDocument.querySelector('.pdf-picture-page');
+    const stageBox = turning.element.getBoundingClientRect(), pageBox = shown();
+    check(picture.style.backgroundColor === 'rgb(255, 255, 255)' && picture.firstElementChild.style.clipPath.startsWith('inset') &&
+      picture.firstElementChild.querySelector('canvas'), `the turning picture carries the sheet: ${picture.outerHTML.slice(0, 300)}`);
+    check(Math.abs(stageBox.top - pageBox.top) < .5 && Math.abs(stageBox.height - pageBox.height) < .5, `the stage is the page: ${JSON.stringify([stageBox, pageBox])}`);
+    view.endTurn();
+    // The text layer moves with the page on its sheet: the first line sits 7 points lower on the
+    // sheet than on the bare page, as the drawing does.
+    const rectsBare = await walk({ enabled: false, size: null, color: '#ffffff' });
+    view.goto(8);
+    await until(() => view.position().page === 8 && shownPage()?.querySelector('.textLayer span'), 'bare page 9');
+    const bare = firstLine();
+    const sheetPoint = onSheet.scale / 897, barePoint = bare.scale / 883;
+    check(Math.abs((onSheet.top / sheetPoint - bare.top / barePoint) - 7) < 1 && Math.abs(onSheet.left / sheetPoint - bare.left / barePoint) < 1,
+      `text stays on the drawn line: ${JSON.stringify({ onSheet, bare })}`);
+    check(!getComputedStyle(shownPage().querySelector('.canvasWrapper')).clipPath.startsWith('inset'), 'without a sheet nothing is cut');
+    check(Math.abs(rectsBare[2].height - container.clientHeight) < 2.5 && rectsBare[1].height < rectsBare[2].height - 5,
+      `without a sheet the tallest common page fills the view, a shorter one less: ${rectsBare.map(rect => Math.round(rect.height))}`);
+  }
+  {
+    // A chosen fill and a custom size (A5, 420 × 595 points): pages take its shape, the fill around them.
+    await view.load({ ...scanned, pdfSheet: { enabled: true, size: { width: 420, height: 595 }, color: '#1f2933' } }, { mode: 'paged', double: false }, 8, 0);
+    await until(() => shownPage()?.querySelector('.canvasWrapper canvas'), 'custom sheet drawn');
+    const rect = shown();
+    check(Math.abs(rect.width / rect.height - 420 / 595) < .01, `the page takes the custom sheet's shape: ${rect.width}x${rect.height}`);
+    check(getComputedStyle(shownPage()).backgroundColor === 'rgb(31, 41, 51)', `filled with the chosen colour: ${getComputedStyle(shownPage()).backgroundColor}`);
+    // A5 is smaller than the scan every way: the page is cut on all sides, nothing to fill.
+    check(!getComputedStyle(shownPage().querySelector('.canvasWrapper')).clipPath.startsWith('inset'), 'a page larger than its sheet is cut by it, not clipped inside it');
+  }
+  {
+    // Sheet off: the reader's own fit and stage still keep pages of different sizes whole while turning.
+    await view.load({ ...scanned, pdfSheet: { enabled: false, size: null, color: '#ffffff' } }, { mode: 'paged', double: false }, 1, 0);
+    const covers = (outer, inner) => outer.left <= inner.left + .5 && outer.top <= inner.top + .5 && outer.right >= inner.right - .5 && outer.bottom >= inner.bottom - .5;
+    for (const [start, direction] of [[1, 1], [2, 1], [3, -1], [5, 1]]) {
+      view.goto(start);
+      await until(() => view.position().page === start && container.querySelector('.pdfViewer .page canvas'), `page ${start + 1} drawn`);
+      let stage = null;
+      await until(async () => (stage = await view.turnStage(direction)), `a stage from page ${start + 1}`);
+      const from = shown(), box = stage.element.getBoundingClientRect();
+      await stage.update();
+      const to = shown();
+      check(covers(box, from) && covers(box, to) && covers(area(), box),
+        `the stage from page ${start + 1} covers both pages, within the view: ${JSON.stringify({ box, from, to })}`);
+      // Larger than the page, its edges are still whole device pixels from the page's (onPixels):
+      // the iframe stage is put on device pixels, and a picture a fraction into it was drawn off.
+      const whole = value => Math.abs(value * devicePixelRatio - Math.round(value * devicePixelRatio)) < .05; // layout's 1/64 px
+      check(whole(from.top - box.top) && whole(from.left - box.left) && whole(box.bottom - from.bottom) && whole(box.right - from.right),
+        `the stage from page ${start + 1} is whole device pixels around the page: ${JSON.stringify({ box, from })}`);
+      view.endTurn();
+    }
+  }
+
+
+  {
+    // Zoomed out, a turn's stage lies exactly on the pages. pdf.js sizes pages in whole multiples of
+    // its rounding unit (2px at the 150 % this test runs at, scripts/test-browser.ts): a stage sized
+    // to the pixel was one pixel taller and half a pixel higher, and the pictured page sat a device
+    // pixel off the live one, jumping as the turn started and back as it landed.
+    // WebView2 lays a centred page on a whole device pixel (218.67 where the centring gives 218.5):
+    // here the pages sit a sixth of a pixel off the centring, and the stage must still be them.
+    const nudge = document.createElement('style');
+    nudge.textContent = '.pdf-container[data-mode="paged"] .pdfViewer { padding-top: .333px !important; padding-bottom: 0 !important }';
+    document.head.append(nudge);
+    for (const double of [true, false]) {
+      await view.load({ ...scanned }, { mode: 'paged', double }, 2, 0);
+      await until(() => container.querySelector('.pdfViewer .page canvas'), 'pages drawn');
+      for (let step = 0; step < 3; step++) {
+        view.zoomBy(-1);
+        await until(() => [...container.querySelectorAll('.pdfViewer .page')].every(page => page.querySelector('.canvasWrapper canvas')), 'zoomed pages drawn');
+        const pages = [...container.querySelectorAll('.pdfViewer .page')].map(page => page.getBoundingClientRect());
+        let stage = null;
+        await until(async () => (stage = await view.turnStage(1)), 'a zoomed stage');
+        const box = stage.element.getBoundingClientRect();
+        const left = Math.min(...pages.map(rect => rect.left)), right = Math.max(...pages.map(rect => rect.right));
+        view.endTurn();
+        check(devicePixelRatio === 1.5 && Math.abs(box.top - pages[0].top) < .01 && Math.abs(box.bottom - pages[0].bottom) < .01 &&
+          Math.abs(box.left - left) < .01 && Math.abs(box.right - right) < .01,
+          `at ${view.scale}, the stage is the ${double ? 'spread' : 'page'}: ${JSON.stringify({ box, pages, devicePixelRatio })}`);
+      }
+    }
+    nudge.remove();
   }
 
   view.close();

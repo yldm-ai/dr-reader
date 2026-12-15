@@ -26,8 +26,16 @@ export interface Book {
   /** PDF: the private copy in the book directory, and whether pdf.js has read its pages yet. */
   file?: string;
   pdfIndexed?: boolean;
+  /** PDF: the book's own page sheet (pdf-sheet.ts); absent until changed, meaning the defaults. */
+  pdfSheet?: PdfSheet;
   warnings?: string[];
 }
+
+/**
+ * A PDF's pages laid on sheets of one size: `size` in PDF points as shown, or null for the book's
+ * largest page; a smaller page is filled out with `color`, a larger one cut to the sheet.
+ */
+export interface PdfSheet { enabled: boolean; size: { width: number; height: number } | null; color: string }
 
 export type AnnotationStyle = 'highlight' | 'underline' | 'note';
 /** Text position of a passage; offsets are UTF-16 code units (see anchors.ts). */

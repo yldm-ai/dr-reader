@@ -63,6 +63,10 @@ class Library
     // then the page count, outline, author and cover, which make the book readable and searchable.
     void save_pdf_text(const std::string &id, size_t start, const Json &texts);
     Json save_pdf_index(const std::string &id, const Json &index);
+    // The reader's page sheet for one PDF (web/pdf-sheet.ts): whether its pages are shown on
+    // sheets of one size, that size in PDF points or null for the book's largest page, and the
+    // colour that fills a sheet around a smaller page. Kept in book.json as `pdfSheet`.
+    Json save_pdf_sheet(const std::string &id, const Json &sheet);
     Json settings() const;
     Json save_settings(const Json &settings);
     Json annotations(const std::string& id) const;

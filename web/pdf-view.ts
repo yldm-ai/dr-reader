@@ -27,6 +27,9 @@ async function documentLanguage(pdf: PDFDocumentProxy): Promise<string> {
   }
 }
 import { openPdf, pageText } from './pdf-document.ts';
+import { layOnSheet, ownBoxInset, pageSizes, sheetSetting, sheetSize } from './pdf-sheet.ts';
+import type { PageSize } from './pdf-sheet.ts';
+import type { PDFPageProxy } from 'pdfjs-dist';
 import { pageAnchors, paintPage, pageOf } from './pdf-marks.ts';
 import type { PageAnchor, PageMarks } from './pdf-marks.ts';
 import { paint } from './highlight-colors.ts';
@@ -46,7 +49,8 @@ export interface PdfTurnStage { element: HTMLElement; spread: boolean; sheetWidt
 type Box = { left: number; top: number; width: number; height: number };
 
 /** pdf.js's page view, as far as the turn stage reads it. */
-type PageView = { id: number; div: HTMLElement; renderingState: number };
+type PageView = { id: number; div: HTMLElement; renderingState: number;
+  viewport?: { rotation: number; userUnit?: number; rawDims: { pageWidth: number; pageHeight: number } } };
 
 /** pdf.js RenderingStates.FINISHED. */
 const RENDERED = 3;
@@ -101,13 +105,17 @@ export class PdfView {
   private zoom: number | null = null;
   /** The pages' scale changed: by zooming, or by fitting a resized view. */
   onScale?: (scale: number, fit: boolean) => void;
+  /** Every page size in the open document, largest first (pdf-sheet.ts pageSizes). */
+  sizes: PageSize[] = [];
+  /** The sheet every page is laid on (points, as shown), or null when pages keep their sizes. */
+  sheet: { width: number; height: number } | null = null;
+  private sheetColor = '#ffffff';
 
   constructor(container: HTMLDivElement) {
     this.container = container;
-    // A string scale ("page-fit", "auto") is resolved once; follow window and sidebar changes. A
-    // zoom the reader chose stays as it is.
+    // A fit is resolved once; follow window and sidebar changes. A zoom the reader chose stays as it is.
     this.resize = new ResizeObserver(() => {
-      if (this.viewer?.pagesCount && this.zoom === null) this.viewer.currentScaleValue = this.scaleValue();
+      if (this.viewer?.pagesCount && this.zoom === null) this.fit();
     });
     this.resize.observe(container);
     container.addEventListener('scroll', () => this.schedulePosition(), { passive: true });
@@ -146,6 +154,21 @@ export class PdfView {
     const pdf = await openPdf(book);
     this.pdf = pdf;
     this.layout = layout;
+    // The book's page sheet (pdf-sheet.ts): every page size is read first, the largest being the
+    // default sheet, and every page pdf.js asks for is laid on it.
+    const getPage = pdf.getPage.bind(pdf);
+    const setting = sheetSetting(book.pdfSheet);
+    const sizes = await pageSizes(pdf, getPage);
+    if (this.pdf !== pdf) return;
+    this.sizes = sizes;
+    this.sheet = sheetSize(setting, sizes);
+    this.sheetColor = setting.color;
+    const sheet = this.sheet;
+    pdf.getPage = async (number: number) => {
+      const page = await getPage(number);
+      layOnSheet(page, sheet);
+      return page;
+    };
     const bus = new EventBus();
     const links = new PDFLinkService({ eventBus: bus });
     const find = new PDFFindController({ eventBus: bus, linkService: links });
@@ -165,6 +188,9 @@ export class PdfView {
     const repaint = ({ pageNumber }: { pageNumber: number }) => this.repaint(pageNumber - 1);
     bus.on('textlayerrendered', repaint);
     bus.on('pagerendered', repaint);
+    // The sheet around a page: its fill, and the page's own box the drawing is cut to. Set as the
+    // page starts drawing; pdf.js keeps the page element's own style through every re-render.
+    bus.on('pagerender', ({ pageNumber }: { pageNumber: number }) => this.dressSheet(pageNumber - 1));
     // pdf.js FindState: FOUND 0, NOT_FOUND 1, WRAPPED 2, PENDING 3.
     type FindCount = { matchesCount?: { current: number; total: number }; state?: number };
     const count = ({ matchesCount, state }: FindCount) => {
@@ -174,6 +200,8 @@ export class PdfView {
     bus.on('updatefindmatchescount', count);
     bus.on('updatefindcontrolstate', count);
     const ready = new Promise<void>(resolve => bus.on('pagesinit', () => resolve(), { once: true }));
+    // Every page's size, which the fit is taken from (fitScale), once pdf.js has read them all.
+    const sized = new Promise<void>(resolve => bus.on('pagesloaded', () => resolve(), { once: true }));
     // pdf.js sizes every text-layer span by measuring it in a canvas tagged with the document's
     // /Lang, or with no language (TextLayer #getCtx). The spans must resolve fonts the same way;
     // inheriting the app's zh-CN turned the generic `serif` into a CJK face with wide Latin
@@ -183,9 +211,13 @@ export class PdfView {
     viewer.setDocument(pdf);
     links.setDocument(pdf, null);
     await ready;
+    // The sizes usually follow within moments: fitting once they are known draws the pages once. A
+    // document slow to give them is shown at once and fitted again when they come.
+    await Promise.race([sized, new Promise(resolve => setTimeout(resolve, 800))]);
     if (this.pdf !== pdf) return;
     this.applyLayout();
     this.goto(page, ratio);
+    void sized.then(() => { if (this.pdf === pdf && this.zoom === null) this.fit(); });
   }
 
   close(): void {
@@ -200,12 +232,28 @@ export class PdfView {
     this.pdf = null;
     this.zoom = null;
     this.container.toggleAttribute('data-zoomed', false);
+    this.sizes = [];
+    this.sheet = null;
     this.resetLanguage();
     this.texts.clear();
     this.marks.clear();
     this.annotations = [];
     this.revealing = '';
     this.container.querySelector('.pdfViewer')?.replaceChildren();
+  }
+
+  /**
+   * A page on its sheet (pdf-sheet.ts): the sheet's colour fills the page element where the page's
+   * own box leaves room, and pdf.js's drawing is cut to that box (styles.css --dr-sheet-clip), so
+   * nothing the PDF has outside its box shows in the fill.
+   */
+  private dressSheet(index: number): void {
+    const view = this.viewer?.getPageView(index) as { div: HTMLElement; viewport: Parameters<typeof ownBoxInset>[1]; pdfPage?: PDFPageProxy } | undefined;
+    if (!view?.pdfPage) return;
+    const clip = this.sheet ? ownBoxInset(view.pdfPage, view.viewport) : '';
+    if (clip) view.div.style.setProperty('--dr-sheet-clip', clip);
+    else view.div.style.removeProperty('--dr-sheet-clip');
+    view.div.style.backgroundColor = this.sheet ? this.sheetColor : '';
   }
 
   /** The book's annotations; each rendered page redraws its own. */
@@ -305,13 +353,53 @@ export class PdfView {
     viewer.scrollMode = this.layout.mode === 'paged' ? ScrollMode.PAGE : ScrollMode.VERTICAL;
     // Two pages side by side start with page 1 on the left, as the reader's EPUB spreads do.
     viewer.spreadMode = this.layout.mode === 'paged' && this.layout.double ? SpreadMode.ODD : SpreadMode.NONE;
-    if (this.zoom === null) viewer.currentScaleValue = this.scaleValue();
-    else viewer.currentScale = this.zoom;
+    // Fitted pages turning are laid out without the viewer's padding (styles.css), before they are fitted.
     this.container.dataset.mode = this.layout.mode;
+    if (this.zoom === null) this.fit();
+    else viewer.currentScale = this.zoom;
   }
 
-  /** Whole pages when turning; scrolling fits the width, up to pdf.js's comfortable 125 %. */
-  private scaleValue(): string { return this.layout.mode === 'paged' ? 'page-fit' : 'auto'; }
+  /** Whole pages when turning (fitScale); scrolling fits the width, up to pdf.js's comfortable 125 %. */
+  private fit(): void {
+    const viewer = this.viewer!;
+    const scale = this.layout.mode === 'paged' ? this.fitScale() : 0;
+    if (scale > 0) viewer.currentScale = scale;
+    else viewer.currentScaleValue = this.layout.mode === 'paged' ? 'page-fit' : 'auto';
+  }
+
+  /**
+   * The scale at which the book's largest common page fits the view, whole. pdf.js's page-fit fits
+   * whichever page is on show when the scale is set, and keeps it for every page: a scanned book
+   * whose pages came out a little taller or shorter (883 and 897 points high, alternately) cut off
+   * the bottom of its taller pages, and its page turns showed and hid that strip. Sizes found on
+   * fewer than a tenth of the pages (a cover, a fold-out) do not count; without a common size, the
+   * page on show is fitted, as page-fit does. 0 when nothing is laid out yet.
+   */
+  private fitScale(): number {
+    const viewer = this.viewer!, count = viewer.pagesCount;
+    type View = { width: number; height: number; scale: number };
+    const unit = (view: View | undefined) => view?.width && view.scale ? { width: view.width / view.scale, height: view.height / view.scale } : null;
+    const sizes = new Map<string, { width: number; height: number; pages: number }>();
+    for (let index = 0; index < count; index++) {
+      const size = unit(viewer.getPageView(index) as View | undefined);
+      if (!size) continue;
+      const key = `${Math.round(size.width)}x${Math.round(size.height)}`;
+      const entry = sizes.get(key) ?? { ...size, pages: 0 };
+      entry.pages++;
+      sizes.set(key, entry);
+    }
+    let common: { width: number; height: number }[] = [...sizes.values()].filter(size => size.pages >= count / 10);
+    if (!common.length) {
+      const shown = unit(viewer.getPageView(Math.max(0, viewer.currentPageNumber - 1)) as View | undefined);
+      common = shown ? [shown] : [];
+    }
+    const { clientWidth, clientHeight } = this.container;
+    if (!common.length || !clientWidth || !clientHeight) return 0;
+    const width = Math.max(...common.map(size => size.width)) * (this.layout.double ? 2 : 1);
+    const height = Math.max(...common.map(size => size.height));
+    // A hair under the exact fit: the pages' rounded CSS size must not run a pixel past the view.
+    return Math.floor(Math.min(clientWidth / width, clientHeight / height) * 1e4) / 1e4;
+  }
 
   static readonly MIN_ZOOM = 0.25;
   static readonly MAX_ZOOM = 5;
@@ -380,7 +468,7 @@ export class PdfView {
     if (this.zoom === null || !this.viewer?.pagesCount) return;
     this.zoom = null;
     this.container.toggleAttribute('data-zoomed', false);
-    this.viewer.currentScaleValue = this.scaleValue();
+    this.fit();
   }
 
   goto(page: number, ratio = 0): void {
@@ -440,10 +528,98 @@ export class PdfView {
     if (!views.length || views.some(view => view.renderingState !== RENDERED)) return null;
     const ids = views.map(view => view.id);
     if (direction > 0 ? Math.max(...ids) >= viewer.pagesCount : Math.min(...ids) <= 1) return null;
-    const rects = views.map(view => view.div.getBoundingClientRect());
-    const left = Math.min(...rects.map(rect => rect.left)), top = Math.min(...rects.map(rect => rect.top));
-    const box = { left, top, width: Math.max(...rects.map(rect => rect.right)) - left, height: Math.max(...rects.map(rect => rect.bottom)) - top };
+    const rects: Box[] = views.map(view => view.div.getBoundingClientRect());
+    const shown = this.bounds(rects);
+    // Pages of the same size land where these are: the stage is then exactly their box, measured,
+    // not predicted. (WebView2 lays a centred page on a whole device pixel, 218.67 where the CSS
+    // centring gives 218.5 at 150 %; a stage at the predicted place began a device pixel too high.)
+    const landing = this.landingBox(ids, direction);
+    const same = landing && Math.abs(landing.width - shown.width) < .5 && Math.abs(landing.height - shown.height) < .5;
+    const box = this.onPixels(this.within(this.bounds(landing && !same ? [...rects, landing] : rects)), shown);
     return box.width < 1 || box.height < 1 ? null : { views, box, sheetWidth: rects[0].width };
+  }
+
+  /**
+   * `box` with its edges a whole number of device pixels from the pages on show (`shown`), moved
+   * out (or in, at the view's edge). The stage is an iframe, which the compositor puts on whole
+   * device pixels: a picture a fraction of a pixel into it was rounded another way than the live
+   * page and drawn a pixel above or beside it, from the turn's first frame until it landed.
+   */
+  private onPixels(box: Box, shown: Box): Box {
+    const c = this.container, rect = c.getBoundingClientRect(), ratio = devicePixelRatio || 1;
+    const view = { left: rect.left + c.clientLeft, top: rect.top + c.clientTop,
+      right: rect.left + c.clientLeft + c.clientWidth, bottom: rect.top + c.clientTop + c.clientHeight };
+    // A start edge `gap` CSS px before the pages, or an end edge after them, at whole device pixels
+    // (a negative gap: the view cut into the pages), stepped in while it would leave the view.
+    const away = (gap: number, fits: (pixels: number) => boolean) => {
+      let pixels = Math.ceil(gap * ratio - 1e-3);
+      for (let step = 0; step < 4 && !fits(pixels); step++) pixels--;
+      return pixels / ratio;
+    };
+    const left = shown.left - away(shown.left - box.left, n => shown.left - n / ratio >= view.left - 1e-3);
+    const top = shown.top - away(shown.top - box.top, n => shown.top - n / ratio >= view.top - 1e-3);
+    const shownRight = shown.left + shown.width, shownBottom = shown.top + shown.height;
+    const right = shownRight + away(box.left + box.width - shownRight, n => shownRight + n / ratio <= view.right + 1e-3);
+    const bottom = shownBottom + away(box.top + box.height - shownBottom, n => shownBottom + n / ratio <= view.bottom + 1e-3);
+    return { left, top, width: right - left, height: bottom - top };
+  }
+
+  /**
+   * Where the page or spread a turn that way shows will lie (client coordinates), before the turn:
+   * pdf.js knows every page's size, and paged pages are centred in the view (styles.css), a spread's
+   * side by side from its top. The stage covers it as well as the pages on show, so a page of another
+   * size (a scan's taller page, a fold-out) is pictured whole as it lands, as the live page is after.
+   */
+  private landingBox(ids: number[], direction: number): Box | null {
+    const viewer = this.viewer!, count = viewer.pagesCount;
+    const numbers = !this.layout.double ? [direction > 0 ? ids[0] + 1 : ids[0] - 1]
+      : direction > 0 ? [Math.max(...ids) + 1, Math.max(...ids) + 2] : [Math.min(...ids) - 2, Math.min(...ids) - 1];
+    // pdf.js sizes a page element in CSS, `round(down, var(--total-scale-factor) * Npx,
+    // var(--scale-round-x))` (setLayerDimensions, PDFPageView draw): whole multiples of the CSS
+    // pixels that hold whole device pixels, 2px at 150 % display scaling, rounded as CSS rounds.
+    // The page ahead is out of the document, so its size is measured on a stand-in sized the same
+    // way from its viewport (the one pdf.js has once it read the page; its element may still have
+    // the first page's size). turnFrom compares it with the pages on show: equal sizes land in place.
+    const shown = this.shownViews()[0]?.div, host = shown?.parentElement;
+    if (!shown || !host) return null;
+    const probe = document.createElement('div');
+    host.append(probe);
+    const sizes = numbers.filter(number => number >= 1 && number <= count)
+      .map(number => viewer.getPageView(number - 1) as PageView | undefined)
+      .filter((view): view is PageView & Required<Pick<PageView, 'viewport'>> => Boolean(view?.viewport?.rawDims)).map(({ div, viewport }) => {
+        const round = (axis: 'x' | 'y') => div.style.getPropertyValue(`--scale-round-${axis}`) || shown.style.getPropertyValue(`--scale-round-${axis}`) || '1px';
+        const { pageWidth, pageHeight } = viewport.rawDims;
+        const [across, down] = viewport.rotation % 180 ? [pageHeight, pageWidth] : [pageWidth, pageHeight];
+        // pdf_viewer.css sets --total-scale-factor on `.pdfViewer .page`, from the viewer's --scale-factor.
+        probe.style.cssText = `position:absolute;visibility:hidden;margin:0;padding:0;border:0;box-sizing:content-box;` +
+          `--total-scale-factor:calc(var(--scale-factor) * ${viewport.userUnit || 1});--scale-round-x:${round('x')};--scale-round-y:${round('y')};` +
+          `width:round(down, var(--total-scale-factor) * ${across}px, var(--scale-round-${viewport.rotation % 180 ? 'y' : 'x'}));` +
+          `height:round(down, var(--total-scale-factor) * ${down}px, var(--scale-round-${viewport.rotation % 180 ? 'x' : 'y'}))`;
+        const rect = probe.getBoundingClientRect();
+        return { width: rect.width, height: rect.height };
+      });
+    probe.remove();
+    if (!sizes.length) return null;
+    const c = this.container, rect = c.getBoundingClientRect();
+    const width = sizes.reduce((sum, size) => sum + size.width, 0), height = Math.max(...sizes.map(size => size.height));
+    const left = rect.left + c.clientLeft + (c.clientWidth - width) / 2;
+    // Taller than the view, the page is scrolled to its top.
+    const top = rect.top + c.clientTop + (height > c.clientHeight ? 0 : (c.clientHeight - height) / 2);
+    return { left, top, width, height };
+  }
+
+  private bounds(boxes: Box[]): Box {
+    const left = Math.min(...boxes.map(box => box.left)), top = Math.min(...boxes.map(box => box.top));
+    return { left, top, width: Math.max(...boxes.map(box => box.left + box.width)) - left, height: Math.max(...boxes.map(box => box.top + box.height)) - top };
+  }
+
+  /** `box` cut to the view: the live pages show no more than that, and the stage must not either. */
+  private within(box: Box): Box {
+    const c = this.container, rect = c.getBoundingClientRect();
+    const left = Math.max(box.left, rect.left + c.clientLeft), top = Math.max(box.top, rect.top + c.clientTop);
+    const right = Math.min(box.left + box.width, rect.left + c.clientLeft + c.clientWidth);
+    const bottom = Math.min(box.top + box.height, rect.top + c.clientTop + c.clientHeight);
+    return { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) };
   }
 
   /**
@@ -566,6 +742,12 @@ export class PdfView {
       // The live page's own shadow, as the theme draws it: in a spread, the right page's shadow is
       // the seam on the left page. It is part of the pages, so a page turned over it covers it.
       page.style.boxShadow = getComputedStyle(view.div).boxShadow;
+      // The page's sheet (dressSheet): its fill around the page, and the drawing cut to the page's box.
+      page.style.backgroundColor = getComputedStyle(view.div).backgroundColor;
+      const wrapper = view.div.querySelector<HTMLElement>('.canvasWrapper');
+      const drawing = doc.createElement('div');
+      drawing.style.cssText = `position:absolute;inset:0;clip-path:${wrapper ? getComputedStyle(wrapper).clipPath : 'none'}`;
+      page.append(drawing);
       for (const canvas of view.div.querySelectorAll<HTMLCanvasElement>('.canvasWrapper canvas')) {
         const at = canvas.getBoundingClientRect();
         // A canvas pdf.js keeps hidden while it draws a replacement has no box.
@@ -575,7 +757,7 @@ export class PdfView {
         copy.height = canvas.height;
         copy.style.cssText = `left:${at.left - rect.left}px;top:${at.top - rect.top}px;width:${at.width}px;height:${at.height}px`;
         try { copy.getContext('2d')?.drawImage(canvas, 0, 0); } catch { /* A lost context leaves the sheet white. */ }
-        page.append(copy);
+        drawing.append(copy);
       }
       const marks = view.div.querySelector(':scope > .dr-pdf-marks');
       if (marks) page.append(doc.importNode(marks, true));

@@ -3,6 +3,8 @@
 #include "dr/sections.h"
 #include <algorithm>
 #include <array>
+#include <cctype>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 namespace dr
@@ -181,5 +183,38 @@ Json Library::save_pdf_index(const std::string &id, const Json &index)
     book["pdfIndexed"] = true;
     store(id, book);
     return get(id);
+}
+
+Json Library::save_pdf_sheet(const std::string &id, const Json &sheet)
+{
+    auto book = get(id);
+    if (book.value("format", std::string()) != "PDF") throw std::runtime_error("这本书不是 PDF");
+    if (!sheet.is_object() || !sheet.contains("enabled") || !sheet["enabled"].is_boolean())
+        throw std::runtime_error("无效页面尺寸设置");
+    Json size = nullptr;
+    if (sheet.contains("size") && !sheet["size"].is_null())
+    {
+        const auto &value = sheet["size"];
+        const auto side = [&](const char *key) {
+            if (!value.is_object() || !value.contains(key) || !value[key].is_number()) throw std::runtime_error("无效页面尺寸");
+            const double points = value[key].get<double>();
+            // From an inch and a half to 200 inches, PDF's own page size limits.
+            if (!std::isfinite(points) || points < 36 || points > 14400) throw std::runtime_error("页面尺寸超出范围");
+            return std::round(points * 100) / 100;
+        };
+        size = {{"width", side("width")}, {"height", side("height")}};
+    }
+    std::string color = "#ffffff";
+    if (sheet.contains("color"))
+    {
+        if (!sheet["color"].is_string()) throw std::runtime_error("无效补齐颜色");
+        color = sheet["color"].get<std::string>();
+        if (color.size() != 7 || color[0] != '#' || color.find_first_not_of("0123456789abcdefABCDEF", 1) != color.npos)
+            throw std::runtime_error("无效补齐颜色");
+        std::transform(color.begin(), color.end(), color.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    }
+    book["pdfSheet"] = {{"enabled", sheet["enabled"].get<bool>()}, {"size", size}, {"color", color}};
+    store(id, book);
+    return book;
 }
 } // namespace dr

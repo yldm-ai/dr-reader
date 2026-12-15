@@ -75,6 +75,8 @@ export interface ApplicationSettings {
   animations: boolean;
   bookOpeningEnabled?: boolean;
   bookOpeningAnimation?: BookOpeningAnimation;
+  /** 关书动画: returning to the library plays bookOpeningAnimation backwards (彩色圆环 has none). */
+  bookClosingEnabled?: boolean;
   librarySort?: LibrarySort;
   /** 书库文件夹: 刷新书库 adds its new book files; empty when none is chosen. */
   libraryFolder?: string;

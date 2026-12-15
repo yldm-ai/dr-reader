@@ -5,7 +5,7 @@ import { Reader } from "./reader.ts";
 import { SettingsPanel } from "./settings.ts";
 import { createLibraryOverlays } from "./library-overlays.ts";
 import { Tooltips } from "./tooltip.ts";
-import { BookOpening } from "./book-opening.ts";
+import { BookClosing, BookOpening } from "./book-opening.ts";
 import { LibraryBackToTop } from "./back-to-top.ts";
 import { SelectControl } from "./select-control.ts";
 import { Shelves, PRIVATE_SHELF } from "./shelves.ts";
@@ -344,6 +344,19 @@ async function indexPdfs(list: Book[], discardUnreadable = false): Promise<strin
   return errors;
 }
 
+/** The open book's cover, for the closing animation to carry back to the library. */
+let openedBook: { id: string; title?: string; author?: string; image?: string; ratio?: number } | null = null;
+let closingBook = false;
+const readingArea = () => document.querySelector<HTMLElement>("#reader-view .reading-area")?.getBoundingClientRect();
+
+/** Opening and closing animations are drawn on the reading paper's colours. */
+function paintOpening() {
+  const paper = readingPalette(settings?.reading.theme || "light");
+  $("busy").style.setProperty("--opening-background", paper.paper);
+  $("busy").style.setProperty("--opening-ink", paper.text);
+  return paper;
+}
+
 async function openBook(id: string, coverElement: HTMLElement | null = null) {
   libraryOverlays.dismiss();
   if (books.some(book => book.id === id && book.format === "PDF" && !book.pdfIndexed)) {
@@ -353,9 +366,7 @@ async function openBook(id: string, coverElement: HTMLElement | null = null) {
     if (errors.length) { toast(`读取 PDF 失败：${errors.join("\n")}`, "error"); return; }
   }
   const selected = books.find(book => book.id === id);
-  const paper = readingPalette(settings?.reading.theme || "light");
-  $("busy").style.setProperty("--opening-background", paper.paper);
-  $("busy").style.setProperty("--opening-ink", paper.text);
+  const paper = paintOpening();
   busy(true, "正在打开电子书…");
   const rect = coverElement?.getBoundingClientRect();
   const showReader = () => {
@@ -363,13 +374,16 @@ async function openBook(id: string, coverElement: HTMLElement | null = null) {
     document.querySelector<HTMLElement>(".sidebar")!.hidden = true;
     $("reader-view").hidden = false;
   };
-  const opening = new BookOpening($("busy"), settings?.application.bookOpeningEnabled ?? settings?.application.animations ?? true, settings?.application.bookOpeningAnimation, {
-    title: selected?.title, author: selected?.author,
+  openedBook = {
+    id, title: selected?.title, author: selected?.author,
     image: selected?.cover ? bookUrl(selected, selected.cover) : undefined,
     ratio: coverElement instanceof HTMLImageElement && coverElement.naturalHeight
       ? coverElement.naturalWidth / coverElement.naturalHeight : rect?.height ? rect.width / rect.height : undefined,
+  };
+  const opening = new BookOpening($("busy"), settings?.application.bookOpeningEnabled ?? settings?.application.animations ?? true, settings?.application.bookOpeningAnimation, {
+    ...openedBook,
     rect: rect?.width && rect?.height ? rect : undefined,
-    area: () => document.querySelector<HTMLElement>("#reader-view .reading-area")?.getBoundingClientRect(),
+    area: readingArea,
     dark: paper.dark,
   });
   // Under an opaque opening, switch views before the animation starts: with a cold GPU
@@ -524,6 +538,38 @@ async function returnLibrary() {
   render();
 }
 
+/**
+ * 返回书库 with the closing animation (book-opening.ts BookClosing): the reader is covered, the
+ * library is shown beneath, and the closed book returns onto its cover there.
+ */
+async function closeBook() {
+  if (closingBook) return;
+  closingBook = true;
+  const book = openedBook;
+  const paper = paintOpening();
+  busy(true, "");
+  const closing = new BookClosing($("busy"), settings?.application.bookClosingEnabled ?? true,
+    settings?.application.bookOpeningAnimation, { ...book, area: readingArea, dark: paper.dark });
+  if (!closing.playing) busy(false);
+  try {
+    await closing.covered;
+    await returnLibrary();
+    await closing.land(() => {
+      const card = book && [...$("book-grid").querySelectorAll<HTMLElement>(".book-card")]
+        .find(element => element.dataset.bookId === book.id);
+      const cover = card?.querySelector<HTMLElement>(".cover-image");
+      if (!cover || $("book-grid").hidden) return undefined;
+      // Bring a cover scrolled out of sight back into view, as it was when the book was opened.
+      cover.scrollIntoView({ block: "nearest", behavior: "instant" });
+      return cover.getBoundingClientRect();
+    });
+  } finally {
+    closing.cancel();
+    busy(false);
+    closingBook = false;
+  }
+}
+
 for (const id of ["import-side", "import-empty"])
   $(id).onclick = () => importBooks();
 // Book files (EPUB / MOBI / AZW3) or folders dragged from Explorer onto the library import like the picker.
@@ -574,7 +620,7 @@ $("list-view").onclick = () => {
   $("grid-view").classList.remove("selected");
   render();
 };
-$("back-library").onclick = returnLibrary;
+$("back-library").onclick = closeBook;
 $("open-settings").onclick = () => settingsPanel.open("application");
 $("reader-app-settings").onclick = () => settingsPanel.open("application");
 $("reader-book-info").onclick = () => { if (reader.book) bookInfo.show(reader.book); };

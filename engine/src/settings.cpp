@@ -22,6 +22,7 @@ Json default_settings()
     "libraryFolder": "",
     "bookOpeningAnimation": "circles",
     "bookOpeningEnabled": true,
+    "bookClosingEnabled": true,
     "dictionaries": [
       {
         "enabled": true,
@@ -112,7 +113,7 @@ void boolean(Json& target,const Json& patch,const char* key){if(!patch.contains(
 void validate_url(const std::string& url){if(url.size()>2048||(!url.starts_with("https://")&&!url.starts_with("http://"))||url.find_first_of(" \r\n\t\\")!=url.npos||url.find('\0')!=url.npos||url.find("{text}")==url.npos)throw std::runtime_error("查词地址必须是包含 {text} 的 HTTP/HTTPS 地址");auto host=url.substr(url.find("://")+3);host=host.substr(0,host.find_first_of("/?#"));if(host.empty()||host.find('@')!=host.npos)throw std::runtime_error("无效的查词网站地址");}
 }
 Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object())throw std::runtime_error("设置格式无效");auto result=current;
- if(patch.contains("application")){auto p=patch.at("application");if(!p.is_object())throw std::runtime_error("应用设置格式无效");auto& a=result["application"];enumeration(a,p,"shell",{"mica","direct2d","webview2"});enumeration(a,p,"librarySort",{"added","read","title","author"});enumeration(a,p,"theme",{"system","light","sepia","dark"});boolean(a,p,"animations");boolean(a,p,"bookOpeningEnabled");enumeration(a,p,"bookOpeningAnimation",{"circles","book","cover","board","none"});
+ if(patch.contains("application")){auto p=patch.at("application");if(!p.is_object())throw std::runtime_error("应用设置格式无效");auto& a=result["application"];enumeration(a,p,"shell",{"mica","direct2d","webview2"});enumeration(a,p,"librarySort",{"added","read","title","author"});enumeration(a,p,"theme",{"system","light","sepia","dark"});boolean(a,p,"animations");boolean(a,p,"bookOpeningEnabled");boolean(a,p,"bookClosingEnabled");enumeration(a,p,"bookOpeningAnimation",{"circles","book","cover","board","none"});
  // Window title: always "DR Reader", the open book's title, or the user's own text.
  enumeration(a,p,"titleMode",{"app","book","custom"});
  if(p.contains("titleText")){if(!p["titleText"].is_string())throw std::runtime_error("标题格式无效");auto text=p["titleText"].get<std::string>();if(text.size()>256||std::any_of(text.begin(),text.end(),[](unsigned char c){return c<0x20||c==0x7f;}))throw std::runtime_error("标题不能超过 256 字节，也不能包含换行等控制字符");a["titleText"]=text;}

@@ -1025,6 +1025,14 @@ int main()
                 "old settings preserve disabled opening animations during migration");
         require(dr::normalize_settings(opening_only)["application"]["bookOpeningEnabled"].get<bool>(),
                 "explicit independent opening preference survives normalization");
+        require(defaults["application"]["bookClosingEnabled"].get<bool>() &&
+                    !dr::patch_settings(defaults, {{"application", {{"bookClosingEnabled", false}}}})
+                         ["application"]["bookClosingEnabled"].get<bool>() &&
+                    dr::normalize_settings({{"application", {{"animations", false}}}})
+                        ["application"]["bookClosingEnabled"].get<bool>(),
+                "book closing has its own switch, on by default and for older settings");
+        rejects([&] { dr::patch_settings(defaults, {{"application", {{"bookClosingEnabled", "yes"}}}}); },
+                "reject a non-boolean closing switch");
         rejects([&] { dr::patch_settings(defaults, {{"application", {{"bookOpeningEnabled", "false"}}}}); },
                 "reject invalid opening enable switches");
         auto legacy_corner = dr::normalize_settings(

@@ -1381,8 +1381,13 @@ try {
         if (!await page.evaluate(async () => {
           for (const effect of ['circles', 'book', 'cover'])
             await new window.BookOpening(document.getElementById('busy'), true, effect).finish();
+          for (const effect of ['book', 'cover', 'board']) {
+            const closing = new window.BookClosing(document.getElementById('busy'), true, effect);
+            if (closing.playing) return false;
+            await closing.covered; await closing.land();
+          }
           return !document.querySelector('.book-opening');
-        })) throw Error('reduced motion must skip both opening effects');
+        })) throw Error('reduced motion must skip the opening and closing effects');
       }
       if (errors.length) throw Error(`${name}: ${errors.join('\n')}`);
       await writeFile(resolve(directory, `${name}.log`), errors.join('\n'));

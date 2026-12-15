@@ -35,7 +35,7 @@ export function bootstrapFixture(): Fixture {
   // The fixture leaves out settings and book fields the UI must tolerate missing.
   const settings = {
     version: 2,
-    application: { theme: 'light', shell: 'direct2d', animations: false, bookOpeningEnabled: false, bookOpeningAnimation: 'circles',
+    application: { theme: 'light', shell: 'direct2d', animations: false, bookOpeningEnabled: false, bookOpeningAnimation: 'circles', bookClosingEnabled: false,
       selectionActions: { highlight: true, underline: true, note: true, copy: true, search: true, dictionary: true, drDict: true, ask: true },
       dictionaries: [{ id: 'one', name: '测试词典', url: 'https://example.com/?q={text}', enabled: true }] },
     reading: { theme: 'sepia', background: 'plain', mode: 'paged', fontFamily: 'serif', fontSize: 20, fontWeight: 400,

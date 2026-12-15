@@ -3,10 +3,11 @@
 <link rel="stylesheet" href="../web/styles.css">
 <pre id="result">RUNNING</pre>
 <main style="position:fixed;inset:0;padding:60px 80px;font:20px/1.8 'Microsoft YaHei';color:#37352f;background:#fffaf3">第一章　正文已经排好，翻开封面后应直接看到这段文字。</main>
-<div id="busy" class="busy"><span class="spinner"></span><span>正在打开电子书…</span></div>
+<div id="busy" class="busy"><span class="spinner"></span><span id="busy-label">正在打开电子书…</span></div>
 <script type="module">
-import { BookOpening } from '../web/book-opening.ts';
+import { BookClosing, BookOpening } from '../web/book-opening.ts';
 window.BookOpening = BookOpening;
+window.BookClosing = BookClosing;
 const host = document.getElementById('busy');
 const check = (value, message) => { if (!value) throw Error(message); };
 const until = async predicate => {
@@ -203,6 +204,108 @@ try {
   const stalledDone = stalled.finish(); stalled.cancel(); await stalledDone;
   check(!new BookOpening(host, false).covering && !new BookOpening(host, true, 'none').covering,
     'without an opaque opening the library must stay visible until the book is ready');
+
+  // Closing: the chosen opening played backwards, landing on the library cover (彩色圆环 has none).
+  // The scene's script animations (the spinner's CSS spin keeps running beneath them).
+  const scripted = () => host.getAnimations({ subtree: true }).filter(animation => !(animation instanceof CSSAnimation));
+  const settleAll = () => { for (const animation of scripted()) animation.finish(); };
+  const at = time => { for (const animation of scripted()) { animation.pause(); animation.currentTime = time; } };
+  const released = () => !host.querySelector('.book-opening') && !host.className.includes('book-') &&
+    !host.style.backgroundColor && scripted().length === 0;
+  for (const [enabled, effect] of [[true, 'circles'], [true, 'none'], [false, 'book'], [true, undefined]]) {
+    const skipped = new BookClosing(host, enabled, effect, { title: '阅读与时光' });
+    await skipped.covered; await skipped.land(() => ({ left: 0, top: 0, width: 90, height: 140 }));
+    check(!skipped.playing && released(), `closing must not play for ${effect} (enabled ${enabled})`);
+  }
+  const target = { left: 120, top: 160, width: 90, height: 140 };
+
+  const shutBook = new BookClosing(host, true, 'book', { title: '阅读与时光', ratio: 2 / 3, image: bookImage });
+  const shutScene = host.querySelector('.book-opening-book');
+  check(shutBook.playing && shutScene && getComputedStyle(host.querySelector('#busy > span:not(.spinner)')).visibility === 'hidden',
+    'the closing book must replace the loading label');
+  at(0);
+  const spread = shutScene.getBoundingClientRect(), openFront = shutScene.querySelector('.opening-book-front').getBoundingClientRect();
+  check(Number(getComputedStyle(host).opacity) < .01 && openFront.right <= spread.left + spread.width / 2 + 1,
+    'closing must start from the opening\'s last frame: an open book, faded out');
+  await window.captureOpening?.('book-closing-book-start');
+  at(700); await window.captureOpening?.('book-closing-book-pages');
+  settleAll(); await shutBook.covered;
+  const shutFront = shutScene.querySelector('.opening-book-front').getBoundingClientRect();
+  check(Number(getComputedStyle(host).opacity) === 1 && Math.abs(shutFront.left - (spread.left + spread.width / 2)) < 1,
+    'the pages must fall shut with the overlay fully over the reader');
+  const shutDone = shutBook.land(() => target);
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  settleAll(); await shutDone;
+  check(released() && host.getAnimations().length === 0, 'the closed book must release the overlay');
+
+  const returning = new BookClosing(host, true, 'cover', { title: '阅读与时光', ratio: 2 / 3, image: bookImage });
+  const returnScene = host.querySelector('.book-opening-cover');
+  const returnCard = returnScene.querySelector('.opening-cover-card');
+  at(0);
+  check(returnCard.getBoundingClientRect().left > innerWidth - 1 &&
+    getComputedStyle(returnScene.querySelector('.opening-cover-backdrop')).opacity === '0',
+    'the cover must come back from beyond the right edge over the visible reader');
+  at(300); await window.captureOpening?.('book-closing-cover-slide');
+  settleAll(); await returning.covered;
+  const fullCard = returnCard.getBoundingClientRect();
+  check(Math.abs(fullCard.height - innerHeight) < 1 && Math.abs(fullCard.left + fullCard.width / 2 - innerWidth / 2) < 1 &&
+    getComputedStyle(returnScene.querySelector('.opening-cover-backdrop')).opacity === '1',
+    'covered, the full-height cover must stand centred on the desk');
+  const landing = returning.land(() => target);
+  await until(() => returnCard.getAnimations().some(animation => animation.playState === 'running'));
+  const flight = returnCard.getAnimations().at(-1);
+  flight.pause(); flight.currentTime = flight.effect.getTiming().duration / 2;
+  for (const animation of returnScene.querySelector('.opening-cover-backdrop').getAnimations()) { animation.pause(); animation.currentTime = flight.currentTime; }
+  await window.captureOpening?.('book-closing-cover-landing');
+  flight.currentTime = flight.effect.getTiming().duration;
+  const landed = returnCard.getBoundingClientRect();
+  check(Math.abs(landed.left - target.left) < 1 && Math.abs(landed.top - target.top) < 1 &&
+    Math.abs(landed.width - target.width) < 1 && Math.abs(landed.height - target.height) < 1,
+    'the cover must land exactly on its library cover');
+  settleAll(); await landing;
+  check(released(), 'the returned cover must release the scene and backdrop overrides');
+
+  const shelfArea = Object.assign(document.createElement('section'), { className: 'test-reading-area' });
+  shelfArea.style.cssText = 'position:fixed;left:0;right:0;top:52px;bottom:42px;pointer-events:none';
+  document.body.prepend(shelfArea);
+  const shutBoard = new BookClosing(host, true, 'board', { title: '阅读与时光', ratio: 2 / 3, image: coverImage,
+    area: () => shelfArea.getBoundingClientRect() });
+  const shutBoardScene = host.querySelector('.book-opening-board');
+  at(0);
+  const openPage = shutBoardScene.querySelector('.opening-board-page').getBoundingClientRect();
+  check(Math.abs(openPage.left - innerWidth / 2) < 1 &&
+    ['.opening-cover-backdrop', '.opening-board-page', '.opening-board-back'].every(selector =>
+      getComputedStyle(shutBoardScene.querySelector(selector)).opacity === '0'),
+    'the hardback must start open over the reader, as the opening left it');
+  await window.captureOpening?.('book-closing-board-start');
+  at(450); await window.captureOpening?.('book-closing-board-swing');
+  settleAll(); await shutBoard.covered;
+  const shutRect = shutBoardScene.querySelector('.opening-board-front').getBoundingClientRect(), shelfRect = shelfArea.getBoundingClientRect();
+  check(Math.abs(shutRect.height - shelfRect.height) < 1 && Math.abs(shutRect.left + shutRect.width / 2 - innerWidth / 2) < 1 &&
+    getComputedStyle(shutBoardScene.querySelector('.opening-cover-backdrop')).opacity === '1',
+    'the board must swing shut into the closed book centred on the desk');
+  const boardLanding = shutBoard.land(() => target);
+  const boardBook = shutBoardScene.querySelector('.opening-board');
+  await until(() => boardBook.getAnimations().length);
+  const boardFlight = boardBook.getAnimations()[0];
+  boardFlight.pause(); boardFlight.currentTime = boardFlight.effect.getTiming().duration;
+  const boardLanded = boardBook.getBoundingClientRect();
+  check(Math.abs(boardLanded.left - target.left) < 1 && Math.abs(boardLanded.top - target.top) < 1 &&
+    Math.abs(boardLanded.height - target.height) < 1, 'the closed hardback must land on its library cover');
+  settleAll(); await boardLanding;
+  check(released(), 'the landed hardback must release the scene');
+  shelfArea.remove();
+
+  // No cover to return to (the book is filtered out of the library): the book fades where it is.
+  const lost = new BookClosing(host, true, 'cover', { ratio: 2 / 3 });
+  settleAll(); await lost.covered;
+  const lostDone = lost.land(() => undefined);
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  settleAll(); await lostDone;
+  check(released(), 'a closing without a library cover must still finish');
+  const interrupted = new BookClosing(host, true, 'board', { ratio: 2 / 3 });
+  interrupted.cancel(); await interrupted.covered; await interrupted.land(() => target);
+  check(released(), 'a cancelled closing must release the overlay and never wait');
   document.getElementById('result').textContent = 'PASS';
   document.documentElement.dataset.result = 'pass';
 } catch (error) {

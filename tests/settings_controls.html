@@ -111,6 +111,30 @@ try {
     'book opening choice must persist and update its visible label');
   panel.configure({ ...data, settings: structuredClone(native.data.settings) });
   check(opening.select.value === 'book', 'reloaded settings must preserve the selected book opening');
+  const closing = panel.selectControls.get('bookClosingAnimation');
+  check(![...closing.select.options].some(option => option.value === 'circles' || option.textContent.includes('彩色圆环')),
+    'the closing style must not offer the coloured circles');
+  check(closing.button.disabled, 'the closing style must follow its own switch');
+  panel.open('application');
+  await frame();
+  const [openingBox, closingBox] = [opening, closing].map(control => control.button.getBoundingClientRect());
+  check(openingBox.width > 0 && openingBox.width === closingBox.width && openingBox.right === closingBox.right,
+    `the closing dropdown must match the opening dropdown (${openingBox.width} vs ${closingBox.width})`);
+  document.getElementById('application-settings').close();
+  const closingSwitch = document.getElementById('app-book-closing-enabled');
+  closingSwitch.checked = true; closingSwitch.dispatchEvent(new Event('change'));
+  await frame();
+  check(!closing.button.disabled && closing.button.textContent.includes('合上书本'), 'closing must default to the book');
+  check([...closing.select.options].map(option => option.textContent).join() === '合上书本,封面左移合上,合上封面,无',
+    'closing styles must be named for closing, not opening');
+  closing.select.value = 'board'; closing.select.dispatchEvent(new Event('change'));
+  await panel.flush();
+  check(native.data.settings.application.bookClosingAnimation === 'board' &&
+    native.data.settings.application.bookOpeningAnimation === 'book' && opening.button.textContent.includes('翻开书本'),
+    'the closing style must persist separately from the opening style');
+  openingSwitch.checked = false; openingSwitch.dispatchEvent(new Event('change'));
+  await frame();
+  check(opening.button.disabled && !closing.button.disabled, 'turning off the opening must leave the closing style usable');
   output.textContent = 'PASS: font search/commit/cancel/persist/reset, selector keyboard and bounds, batched updates, stable dictionary DOM';
   document.documentElement.dataset.result = 'pass';
 } catch (error) {

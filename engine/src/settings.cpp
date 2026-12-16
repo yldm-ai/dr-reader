@@ -18,11 +18,12 @@ Json default_settings()
     "agentBookSearch": false,
     "agentWebSearch": false,
     "animations": true,
-    "librarySort": "added",
+    "librarySort": "read",
     "libraryFolder": "",
     "bookOpeningAnimation": "circles",
     "bookOpeningEnabled": true,
     "bookClosingEnabled": true,
+    "bookClosingAnimation": "cover",
     "dictionaries": [
       {
         "enabled": true,
@@ -38,10 +39,10 @@ Json default_settings()
       }
     ],
     "highlightColors": [
-      "#ddedea",
       "#fbf3db",
-      "#ddebf1",
       "#f4dfeb",
+      "#ddebf1",
+      "#ddedea",
       "#eae4f2"
     ],
     "selectionActions": {
@@ -54,22 +55,22 @@ Json default_settings()
       "search": true,
       "underline": true
     },
-    "shell": "direct2d",
-    "theme": "system",
+    "shell": "webview2",
+    "theme": "dark",
     "titleMode": "app",
     "titleText": "",
-    "underlineColor": "#ddebf1",
+    "underlineColor": "#f4dfeb",
     "underlineOffset": 3,
     "pdfUnderlineOffset": 1
   },
   "reading": {
     "alignment": "justify",
-    "animation": "turn",
-    "animationDuration": 500,
+    "animation": "turn-fold",
+    "animationDuration": 600,
     "background": "plain",
     "doubleAnimation": "turn",
-    "fontFamily": "Microsoft YaHei UI",
-    "fontSize": 18,
+    "fontFamily": "微软雅黑",
+    "fontSize": 20,
     "fontWeight": 400,
     "fullBackground": true,
     "fullWidth": true,
@@ -77,7 +78,7 @@ Json default_settings()
     "letterSpacing": 0.0,
     "lineHeight": 1.9,
     "mode": "paged",
-    "paddingBottom": 38,
+    "paddingBottom": 16,
     "paddingLeft": 44,
     "paddingRight": 44,
     "paddingTop": 38,
@@ -85,17 +86,17 @@ Json default_settings()
     "paddingY": 38,
     "paragraphSpacing": 1.0,
     "publisherStyles": true,
-    "showBookPages": true,
+    "showBookPages": false,
     "showChapterTitle": false,
     "showPagination": false,
-    "showProgress": true,
+    "showProgress": false,
     "autoHideProgress": false,
     "showToc": true,
     "showToolbar": true,
     "textIndent": 0.0,
-    "theme": "system",
+    "theme": "dark",
     "tocPinned": false,
-    "tocWidth": 248,
+    "tocWidth": 378,
     "turnDuration": 500,
     "width": 760
   },
@@ -113,7 +114,7 @@ void boolean(Json& target,const Json& patch,const char* key){if(!patch.contains(
 void validate_url(const std::string& url){if(url.size()>2048||(!url.starts_with("https://")&&!url.starts_with("http://"))||url.find_first_of(" \r\n\t\\")!=url.npos||url.find('\0')!=url.npos||url.find("{text}")==url.npos)throw std::runtime_error("查词地址必须是包含 {text} 的 HTTP/HTTPS 地址");auto host=url.substr(url.find("://")+3);host=host.substr(0,host.find_first_of("/?#"));if(host.empty()||host.find('@')!=host.npos)throw std::runtime_error("无效的查词网站地址");}
 }
 Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object())throw std::runtime_error("设置格式无效");auto result=current;
- if(patch.contains("application")){auto p=patch.at("application");if(!p.is_object())throw std::runtime_error("应用设置格式无效");auto& a=result["application"];enumeration(a,p,"shell",{"mica","direct2d","webview2"});enumeration(a,p,"librarySort",{"added","read","title","author"});enumeration(a,p,"theme",{"system","light","sepia","dark"});boolean(a,p,"animations");boolean(a,p,"bookOpeningEnabled");boolean(a,p,"bookClosingEnabled");enumeration(a,p,"bookOpeningAnimation",{"circles","book","cover","board","none"});
+ if(patch.contains("application")){auto p=patch.at("application");if(!p.is_object())throw std::runtime_error("应用设置格式无效");auto& a=result["application"];enumeration(a,p,"shell",{"mica","direct2d","webview2"});enumeration(a,p,"librarySort",{"added","read","title","author"});enumeration(a,p,"theme",{"system","light","sepia","dark"});boolean(a,p,"animations");boolean(a,p,"bookOpeningEnabled");boolean(a,p,"bookClosingEnabled");enumeration(a,p,"bookOpeningAnimation",{"circles","book","cover","board","none"});enumeration(a,p,"bookClosingAnimation",{"book","cover","board","none"});
  // Window title: always "DR Reader", the open book's title, or the user's own text.
  enumeration(a,p,"titleMode",{"app","book","custom"});
  if(p.contains("titleText")){if(!p["titleText"].is_string())throw std::runtime_error("标题格式无效");auto text=p["titleText"].get<std::string>();if(text.size()>256||std::any_of(text.begin(),text.end(),[](unsigned char c){return c<0x20||c==0x7f;}))throw std::runtime_error("标题不能超过 256 字节，也不能包含换行等控制字符");a["titleText"]=text;}
@@ -145,7 +146,10 @@ Json patch_settings(const Json& current,const Json& patch){if(!patch.is_object()
  number(r,p,"animationDuration",100,1500,true);number(r,p,"turnDuration",300,2000,true);boolean(r,p,"publisherStyles");}
  if(patch.contains("window")){const auto& p=patch.at("window");if(!p.is_object())throw std::runtime_error("窗口设置格式无效");auto& w=result["window"];number(w,p,"widthRatio",0.1,1.0);number(w,p,"heightRatio",0.1,1.0);for(auto key:{"widthRatio","heightRatio"})w[key]=std::round(w[key].get<double>()*100.0)/100.0;}
  result["version"]=2;return result;}
-Json normalize_settings(const Json& source){auto defaults=default_settings();if(!source.is_object())return defaults;if(source.contains("application")||source.contains("reading")||source.contains("window")){try{auto normalized=patch_settings(defaults,source);if(source.contains("application")&&source["application"].is_object()&&!source["application"].contains("bookOpeningEnabled")&&source["application"].contains("animations"))normalized["application"]["bookOpeningEnabled"]=normalized["application"]["animations"];return normalized;}catch(const std::exception&){return defaults;}}
+Json normalize_settings(const Json& source){auto defaults=default_settings();if(!source.is_object())return defaults;if(source.contains("application")||source.contains("reading")||source.contains("window")){try{auto normalized=patch_settings(defaults,source);if(source.contains("application")&&source["application"].is_object()&&!source["application"].contains("bookOpeningEnabled")&&source["application"].contains("animations"))normalized["application"]["bookOpeningEnabled"]=normalized["application"]["animations"];
+ // 关书动画样式 used to follow 开书动画样式: keep an older closing that played (彩色圆环 never had one).
+ if(source.contains("application")&&source["application"].is_object()&&!source["application"].contains("bookClosingAnimation")){auto opening=normalized["application"]["bookOpeningAnimation"].get<std::string>();if(opening=="book"||opening=="cover"||opening=="board")normalized["application"]["bookClosingAnimation"]=opening;}
+ return normalized;}catch(const std::exception&){return defaults;}}
  Json old_app=Json::object(),old_reading=Json::object();for(auto key:{"shell","theme"})if(source.contains(key))old_app[key]=source[key];for(auto key:{"theme","fontFamily","fontSize","lineHeight","width","mode"})if(source.contains(key))old_reading[key]=source[key];try{return patch_settings(defaults,{{"application",old_app},{"reading",old_reading}});}catch(const std::exception&){return defaults;}}
 std::string dictionary_url(const Json& settings,const std::string& id,const std::string& text){if(text.empty()||text.size()>8192)throw std::runtime_error("查词文字为空或过长");for(auto& item:settings.at("application").at("dictionaries"))if(item["id"]==id&&item.value("enabled",true)){auto url=item.at("url").get<std::string>();validate_url(url);std::string encoded;for(unsigned char c:text){constexpr char digits[]="0123456789ABCDEF";if(std::isalnum(c)||c=='-'||c=='_'||c=='.'||c=='~')encoded+=char(c);else{encoded+='%';encoded+=digits[c>>4];encoded+=digits[c&15];}}for(size_t p=0;(p=url.find("{text}",p))!=url.npos;p+=encoded.size())url.replace(p,6,encoded);return url;}throw std::runtime_error("查词网站不存在或已禁用");}
 }

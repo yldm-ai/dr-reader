@@ -18,6 +18,13 @@ interface OpeningCover {
 
 type Rect = { left: number; top: number; width: number; height: number };
 
+/** 关书动画样式, or for settings saved before it existed, the opening style it used to follow. */
+export function closingStyle(settings?: { bookClosingAnimation?: string; bookOpeningAnimation?: string }): string {
+  if (settings?.bookClosingAnimation) return settings.bookClosingAnimation;
+  const opening = settings?.bookOpeningAnimation;
+  return opening === 'book' || opening === 'cover' || opening === 'board' ? opening : 'cover';
+}
+
 /** The book's own cover (or its title and author) on a face; `first` puts them before its other children. */
 function coverFace(face: HTMLElement, source: OpeningCover, first = false): void {
   const title = document.createElement('strong');

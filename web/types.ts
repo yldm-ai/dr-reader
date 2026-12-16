@@ -63,6 +63,8 @@ export interface AgentModelInfo {
   efforts: string[]; defaultEffort: string;
 }
 export type BookOpeningAnimation = 'circles' | 'book' | 'cover' | 'board' | 'none';
+/** 彩色圆环 has no closing counterpart. */
+export type BookClosingAnimation = Exclude<BookOpeningAnimation, 'circles'>;
 export type LibrarySort = 'added' | 'read' | 'title' | 'author';
 
 export interface ApplicationSettings {
@@ -75,8 +77,9 @@ export interface ApplicationSettings {
   animations: boolean;
   bookOpeningEnabled?: boolean;
   bookOpeningAnimation?: BookOpeningAnimation;
-  /** 关书动画: returning to the library plays bookOpeningAnimation backwards (彩色圆环 has none). */
+  /** 关书动画: returning to the library plays bookClosingAnimation (an opening style, backwards). */
   bookClosingEnabled?: boolean;
+  bookClosingAnimation?: BookClosingAnimation;
   librarySort?: LibrarySort;
   /** 书库文件夹: 刷新书库 adds its new book files; empty when none is chosen. */
   libraryFolder?: string;

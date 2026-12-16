@@ -946,7 +946,7 @@ int main()
             rejects([&] { dr::parse_settings_toml("[window]\nwidthRatio = 'wide'\n"); }, "window ratios must be numeric");
         }
 
-        require(defaults["application"]["librarySort"] == "added", "library defaults to recently added");
+        require(defaults["application"]["librarySort"] == "read", "library defaults to recently read");
         for (const auto *sort : {"added", "read", "title", "author"})
         {
             library.save_settings({{"application", {{"librarySort", sort}}}});
@@ -956,13 +956,13 @@ int main()
         }
         rejects([&] { library.save_settings({{"application", {{"librarySort", "invalid"}}}}); },
                 "invalid library sort is rejected");
-        require(defaults["application"]["shell"] == "direct2d" && defaults["reading"]["mode"] == "paged",
+        require(defaults["application"]["shell"] == "webview2" && defaults["reading"]["mode"] == "paged",
                 "settings defaults");
-        require(defaults["application"]["theme"] == "system" && defaults["reading"]["theme"] == "system",
-                "both themes default to following the system");
-        require(defaults["reading"]["fontFamily"] == "Microsoft YaHei UI" && defaults["reading"]["fontSize"] == 18 &&
-                    defaults["reading"]["layout"] == "double" && defaults["reading"]["animation"] == "turn" &&
-                    defaults["reading"]["animationDuration"] == 500 && defaults["reading"]["turnDuration"] == 500 &&
+        require(defaults["application"]["theme"] == "dark" && defaults["reading"]["theme"] == "dark",
+                "both themes default to dark");
+        require(defaults["reading"]["fontFamily"] == "微软雅黑" && defaults["reading"]["fontSize"] == 20 &&
+                    defaults["reading"]["layout"] == "double" && defaults["reading"]["animation"] == "turn-fold" &&
+                    defaults["reading"]["animationDuration"] == 600 && defaults["reading"]["turnDuration"] == 500 &&
                     defaults["reading"]["publisherStyles"] == true && defaults["reading"]["showChapterTitle"] == false &&
                     defaults["reading"]["showPagination"] == false,
                 "defaults capture current reading preferences");
@@ -970,16 +970,16 @@ int main()
                     dr::patch_settings(defaults, {{"reading", {{"autoHideProgress", true}}}})["reading"]["autoHideProgress"] == true,
                 "footer auto hide defaults off and can persist");
         rejects([&] { dr::patch_settings(defaults, {{"reading", {{"autoHideProgress", "yes"}}}}); }, "footer auto hide requires boolean");
-        require(dr::normalize_settings(defaults) == defaults, "system themes survive settings normalization");
-        require(dr::patch_settings(defaults, {{"reading", {{"theme", "dark"}}}})["application"]["theme"] == "system",
-                "fixed reading theme keeps application system preference");
+        require(dr::normalize_settings(defaults) == defaults, "default themes survive settings normalization");
+        require(dr::patch_settings(defaults, {{"reading", {{"theme", "light"}}}})["application"]["theme"] == "dark",
+                "reading theme changes leave the application theme alone");
         require(!defaults["reading"]["tocPinned"].get<bool>(), "sidebar defaults to auto-hide");
         auto pinned_settings = library.save_settings({{"reading", {{"tocPinned", true}}}});
         require(pinned_settings["reading"]["tocPinned"].get<bool>() &&
                     library.settings()["reading"]["tocPinned"].get<bool>(), "sidebar pin preference persists");
         rejects([&] { library.save_settings({{"reading", {{"tocPinned", "true"}}}}); },
                 "sidebar pin requires a boolean");
-        require(defaults["reading"]["tocWidth"] == 248, "sidebar starts at its original width");
+        require(defaults["reading"]["tocWidth"] == 378, "sidebar starts at its default width");
         auto wide_sidebar = library.save_settings({{"reading", {{"tocWidth", 420}}}});
         require(wide_sidebar["reading"]["tocWidth"] == 420 && library.settings()["reading"]["tocWidth"] == 420,
                 "a dragged sidebar width persists");
@@ -1033,6 +1033,21 @@ int main()
                 "book closing has its own switch, on by default and for older settings");
         rejects([&] { dr::patch_settings(defaults, {{"application", {{"bookClosingEnabled", "yes"}}}}); },
                 "reject a non-boolean closing switch");
+        auto closing_style = [](const dr::Json& source) {
+            return dr::normalize_settings(source)["application"]["bookClosingAnimation"].get<std::string>();
+        };
+        require(defaults["application"]["bookClosingAnimation"] == "cover" &&
+                    dr::patch_settings(defaults, {{"application", {{"bookClosingAnimation", "board"}}}})
+                            ["application"]["bookClosingAnimation"] == "board" &&
+                    dr::patch_settings(defaults, {{"application", {{"bookOpeningAnimation", "book"}}}})
+                            ["application"]["bookClosingAnimation"] == "cover",
+                "book closing has its own style, independent of the opening style");
+        require(closing_style({{"application", {{"bookOpeningAnimation", "board"}}}}) == "board" &&
+                    closing_style({{"application", {{"bookOpeningAnimation", "circles"}}}}) == "cover" &&
+                    closing_style({{"application", {{"bookOpeningAnimation", "cover"}, {"bookClosingAnimation", "none"}}}}) == "none",
+                "older settings keep the closing style that followed the opening style");
+        rejects([&] { dr::patch_settings(defaults, {{"application", {{"bookClosingAnimation", "circles"}}}}); },
+                "the coloured circles have no closing animation");
         rejects([&] { dr::patch_settings(defaults, {{"application", {{"bookOpeningEnabled", "false"}}}}); },
                 "reject invalid opening enable switches");
         auto legacy_corner = dr::normalize_settings(
@@ -1052,13 +1067,13 @@ int main()
         require(defaults["application"]["highlightColors"].size() == 5 &&
                     dr::patch_settings(defaults, {{"application", {{"highlightColors", {"#ABCDEF", "#fbf3db"}}}}})
                             ["application"]["highlightColors"][0] == "#abcdef" &&
-                    defaults["reading"]["showBookPages"] == true &&
+                    defaults["reading"]["showBookPages"] == false &&
                     dr::patch_settings(defaults, {{"reading", {{"theme", "night"}, {"animation", "cover"}}}})
                             ["reading"]["animation"] == "cover",
                 "highlight palette, whole-book pages, new themes and the cover animation");
         rejects([&] { dr::patch_settings(defaults, {{"application", {{"highlightColors", {"yellow"}}}}}); },
                 "highlight palette entries must be #rrggbb");
-        require(defaults["application"]["underlineColor"] == "#ddebf1" &&
+        require(defaults["application"]["underlineColor"] == "#f4dfeb" &&
                     dr::patch_settings(defaults, {{"application", {{"underlineColor", "#A1B2C3"}}}})
                             ["application"]["underlineColor"] == "#a1b2c3",
                 "the underline colour is remembered separately");

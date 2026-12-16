@@ -3051,7 +3051,8 @@ body[data-animations="false"] .app-settings-indicator { transition: none; }
   margin: 0;
   padding: 10px 0;
 }
-.app-row:has(> #app-book-opening-label) > .select-control { width: 168px; flex: 0 0 168px; }
+.app-row:has(> #app-book-opening-label) > .select-control,
+.app-row:has(> #app-book-closing-label) > .select-control { width: 168px; flex: 0 0 168px; }
 .app-row-stack { flex-direction: column; align-items: stretch; gap: 10px; }
 .app-row-label { display: flex; flex-direction: column; color: var(--text); font-size: var(--text-body); line-height: 1.5; }
 .app-row-label small { margin-top: 1px; color: var(--muted); font-size: var(--text-caption); line-height: 1.6; }

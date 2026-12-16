@@ -5,7 +5,7 @@ import { Reader } from "./reader.ts";
 import { SettingsPanel } from "./settings.ts";
 import { createLibraryOverlays } from "./library-overlays.ts";
 import { Tooltips } from "./tooltip.ts";
-import { BookClosing, BookOpening } from "./book-opening.ts";
+import { BookClosing, BookOpening, closingStyle } from "./book-opening.ts";
 import { LibraryBackToTop } from "./back-to-top.ts";
 import { SelectControl } from "./select-control.ts";
 import { Shelves, PRIVATE_SHELF } from "./shelves.ts";
@@ -549,7 +549,7 @@ async function closeBook() {
   const paper = paintOpening();
   busy(true, "");
   const closing = new BookClosing($("busy"), settings?.application.bookClosingEnabled ?? true,
-    settings?.application.bookOpeningAnimation, { ...book, area: readingArea, dark: paper.dark });
+    closingStyle(settings?.application), { ...book, area: readingArea, dark: paper.dark });
   if (!closing.playing) busy(false);
   try {
     await closing.covered;
